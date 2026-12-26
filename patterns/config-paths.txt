@@ -2,10 +2,11 @@
 # inside its write_roots, and the hook denies shell commands that name them.
 #
 # Format: one Python regex per line, searched case-insensitively against the
-# full normalised absolute path. "#" lines are comments. Inline comments are
-# not supported. The hook additionally protects, without needing a line here:
-# the policy file it loaded, the stop file, the audit log directory and every
-# pattern file the policy references.
+# full normalised absolute path. "#" lines are comments; "#" after whitespace
+# starts an inline comment (write \x23 for a literal "#" after a space). The
+# hook additionally protects, without needing a line here: the policy file it
+# loaded, the stop files, the audit log file and the counter/request files next
+# to it, the browser origins and audience files, and every pattern file.
 #
 # Lines starting with "#glob: " are glob hints for harness adapters that only
 # understand glob rules (Claude Code Edit(...) deny rules). Comments to the hook.

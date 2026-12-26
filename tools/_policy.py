@@ -96,14 +96,26 @@ def load_yaml_text(text: str, source: str = "<policy>") -> Any:
 # ------------------------------------------------------------------- pattern files
 
 
+_INLINE_COMMENT_RE = re.compile(r"\s+#.*$")
+
+
 def read_pattern_lines(path: str) -> List[Tuple[int, str]]:
-    """Return (lineno, line) for every non-blank, non-comment line."""
+    """(lineno, line) for every non-blank, non-comment line. "#" at line start or
+    after whitespace starts a comment (write \\x23 for a literal # after a space);
+    surrounding whitespace is stripped."""
     try:
         with open(path, encoding="utf-8") as fh:
             raw = fh.read().splitlines()
     except OSError as exc:
         raise PolicyError(f"cannot read pattern file {path}: {exc}") from exc
-    return [(i, ln.rstrip()) for i, ln in enumerate(raw, 1) if ln.strip() and not ln.lstrip().startswith("#")]
+    out = []
+    for i, ln in enumerate(raw, 1):
+        if ln.lstrip().startswith("#"):
+            continue
+        ln = _INLINE_COMMENT_RE.sub("", ln).strip()
+        if ln:
+            out.append((i, ln))
+    return out
 
 
 def load_patterns(path: str, flags: int = re.IGNORECASE) -> List[Pattern[str]]:

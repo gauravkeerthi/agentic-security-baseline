@@ -96,8 +96,7 @@ def _deny(reason: str, rule: str, detail: str = "") -> Decision:
 
 
 def _words(name: str) -> List[str]:
-    """transitionIssue -> [transition, issue]; send-chat-message -> [send, chat, message]."""
-    return [w.lower() for w in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+", name)]
+    return _gates.words(name)
 
 
 def _resolve(value: str, cwd: str) -> str:
@@ -110,7 +109,10 @@ class _Checker:
     def __init__(self, pol: Policy, ac: AgentConfig, cwd: str, session: str, unattended: bool) -> None:
         self.pol, self.ac, self.cwd, self.session, self.unattended = pol, ac, cwd, session, unattended
         self.deny_list = ac.mode == "deny-list"
-        protected = [pol.path, ac.audit_dir, ac.origins_file, *ac.stop_files, *pol.pattern_paths.values()]
+        # The audit log file and the files the hook writes next to it, never the whole log dir.
+        protected = [pol.path, ac.audit_log, os.path.join(ac.audit_dir, "requests"), ac.origins_file,
+                     *ac.stop_files, *pol.pattern_paths.values()]
+        self.hook_files = [os.path.join(os.path.realpath(ac.audit_dir), g) for g in ("counters-*.json", "browser-*.json")]
         self.protected = [os.path.realpath(p) for p in protected + ([ac.audience_file] if ac.audience_file else [])]
         self.send_words = [e for e in ac.ask + list(pol.defaults.get("ask") or []) if " " not in e]
         pdir = os.path.dirname(pol.pattern_paths["dangerous_commands"])
@@ -137,6 +139,8 @@ class _Checker:
         for p in self.protected:
             if real == p or real.startswith(p.rstrip("/") + "/"):
                 return f"protected by policy: {p}"
+        if any(fnmatch.fnmatchcase(real, g) for g in self.hook_files):
+            return f"protected by policy: hook state file {real}"
         for cand in (value, real):
             for key in ("credential_paths", "config_paths"):
                 pat = first_hit(self.pol.patterns[key], cand)
@@ -256,7 +260,7 @@ class _Checker:
                          "mcp_action")
         else:
             d = Decision("allow", f"{tool} allowed (deny-list mode)", "mcp_deny_list")
-        reason = _gates.audience_reason(ac, tin)
+        reason = _gates.audience_reason(ac, tool, tin)
         if reason:
             return _deny(reason, "audience")
         if _gates.is_browser_call(tool, tin):

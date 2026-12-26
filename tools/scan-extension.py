@@ -19,8 +19,15 @@ Rules (severity):
   network-destination info    every http(s) host (high if in exfil-domains.txt)
   agent-config        info    repo-supplied agent config present (config-paths.txt)
 
+Baseline: --write-baseline FILE records every current finding as
+"<sha256 of line content>\t<rule>\t<path relative to the current directory>";
+--baseline FILE suppresses findings listed there (line numbers may move). Run
+both from the same directory (audit.sh uses the fleet root and
+security/scan-baseline.txt).
+
 Usage:
   scan-extension.py PATH [PATH...] [--json] [--fail-on high|medium|low] [--patterns DIR]
+                    [--baseline FILE] [--write-baseline FILE]
 Exit: 0 clean at the --fail-on threshold, 1 findings at or above it, 2 usage error.
 """
 from __future__ import annotations
@@ -30,6 +37,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse  # noqa: E402
+import hashlib  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
@@ -65,7 +73,8 @@ class Scanner:
         self._config_seen: set = set()
 
     def add(self, sev: str, rule: str, path: str, line: int, excerpt: str) -> None:
-        self.findings.append({"severity": sev, "rule": rule, "file": path, "line": line, "excerpt": show(excerpt)})
+        self.findings.append({"severity": sev, "rule": rule, "file": path, "line": line, "excerpt": show(excerpt),
+                              "content_sha256": hashlib.sha256(excerpt.encode("utf-8", "replace")).hexdigest()})
 
     # -- walking ----------------------------------------------------------------
     def scan(self, target: str) -> None:
@@ -202,6 +211,15 @@ def _render(findings: List[Dict[str, object]]) -> str:
     return "\n".join(out)
 
 
+def _key(f: Dict[str, object]) -> tuple:
+    return (str(f["content_sha256"]), str(f["rule"]), os.path.relpath(os.path.abspath(str(f["file"]))))
+
+
+def _read_baseline(path: str) -> set:
+    with open(path, encoding="utf-8") as fh:
+        return {tuple(ln.rstrip("\n").split("\t", 2)) for ln in fh if ln.strip() and not ln.startswith("#")}
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Scan extensions and agent config for hidden or dangerous content (C-D3).")
     ap.add_argument("paths", nargs="+", help="files or directories to scan (recursive)")
@@ -209,10 +227,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--fail-on", choices=("high", "medium", "low"), default="high",
                     help="lowest severity that makes the exit code 1 (default: high)")
     ap.add_argument("--patterns", default=DEFAULT_PATTERNS_DIR, help="pattern directory (default: %(default)s)")
+    ap.add_argument("--baseline", metavar="FILE", help="suppress findings recorded in FILE")
+    ap.add_argument("--write-baseline", metavar="FILE", help="record all current findings in FILE and exit 0")
     args = ap.parse_args(argv)
     try:
         scanner = Scanner(os.path.expanduser(args.patterns))
-    except PolicyError as exc:
+        baseline = _read_baseline(os.path.expanduser(args.baseline)) if args.baseline else set()
+    except (PolicyError, OSError) as exc:
         print(f"scan-extension: {exc}", file=sys.stderr)
         return 2
     for raw in args.paths:
@@ -222,13 +243,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 2
         scanner.scan(path)
     findings = sorted(scanner.findings, key=lambda f: (-SEVERITY[str(f["severity"])], str(f["file"]), int(f["line"])))
+    if args.write_baseline:
+        with open(os.path.expanduser(args.write_baseline), "w", encoding="utf-8") as fh:
+            fh.write("# scan-extension baseline: <sha256 of line content>\t<rule>\t<path>; review before adding\n")
+            fh.writelines("\t".join(_key(f)) + "\n" for f in findings)
+        print(f"wrote {len(findings)} finding(s) to {args.write_baseline}")
+        return 0
+    suppressed = [f for f in findings if _key(f) in baseline]
+    findings = [f for f in findings if _key(f) not in baseline]
     counts = {s: sum(1 for f in findings if f["severity"] == s) for s in SEVERITY}
     failing = any(SEVERITY[str(f["severity"])] >= SEVERITY[args.fail_on] for f in findings)
     if args.json:
         print(json.dumps({"findings": findings, "counts": counts, "fail_on": args.fail_on, "failed": failing}, indent=2))
     else:
         print(_render(findings))
-        print(f"\n{len(findings)} finding(s): " + ", ".join(f"{counts[s]} {s}" for s in ("high", "medium", "low", "info")))
+        print(f"\n{len(findings)} finding(s): " + ", ".join(f"{counts[s]} {s}" for s in ("high", "medium", "low", "info"))
+              + (f" ({len(suppressed)} suppressed by baseline)" if suppressed else ""))
     return 1 if failing else 0
 
 

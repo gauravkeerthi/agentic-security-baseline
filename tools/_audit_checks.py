@@ -10,6 +10,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
+import fnmatch  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
@@ -18,7 +19,7 @@ import subprocess  # noqa: E402
 from typing import Any, Dict, Iterator, List, Tuple  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _policy import PolicyError, first_hit, load_policy  # noqa: E402
+from _policy import PolicyError, first_hit, load_patterns, load_policy  # noqa: E402
 
 Result = Tuple[str, str]
 SECRET_KEY_RE = re.compile(r"token|secret|password|passwd|api[_-]?key|private[_-]?key|credential|auth", re.I)
@@ -26,6 +27,18 @@ SECRET_VALUE_RE = re.compile(
     r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}|authorization\s*[:=]|(?:token|api[_-]?key|secret|password)=[^&\s\"']{6,}"
     r"|--(?:token|api-key|apikey|password|secret)(?:[= ]\S+)")
 UNPROTECTED_WILDCARD_RE = re.compile(r"(?<!\\)\.[*+]|\\S[*+]")
+SETTINGS_REF_RE = re.compile(r"""--settings[= ]+["']?([^"'\s]+)""")
+AGENT_REF_RE = re.compile(r"""(?:--agent[= ]+|AGENT_NAME=)["']?([A-Za-z0-9][A-Za-z0-9_.-]*)""")
+# ponytail: harness binaries by name; process-tree attribution stops at these.
+AGENT_RUNTIMES = {"claude", "codex", "gemini", "copilot", "openclaw", "goose", "cursor-agent", "aider"}
+MANAGED_HINTS = {
+    "claude-code": "install adapters/claude-code/managed-settings.fragment.json as root-owned "
+                   "/Library/Application Support/ClaudeCode/managed-settings.json (Linux: /etc/claude-code/managed-settings.json)",
+    "openai-codex": "install adapters/openai-codex/requirements.toml.fragment as a root-owned managed requirements.toml "
+                    "(system path per current Codex docs)",
+    "gemini-cli": "install the gen-policy.py output in the root-owned Gemini admin policy directory",
+    "copilot-cli": "set disableBypassPermissionsMode and allowedMcpServers in Copilot managed (MDM/server) settings",
+}
 
 
 def _load_json(path: str) -> Any:
@@ -170,7 +183,7 @@ def _append_only_logs(d: str) -> bool:
     return True
 
 
-def ownership(managed: str, *files: str) -> Result:
+def ownership(harness: str, managed: str, *files: str) -> Result:
     if os.geteuid() == 0:
         return "SKIP", "running as root; run audit.sh as the agent's user"
     if managed == "1":
@@ -180,8 +193,9 @@ def ownership(managed: str, *files: str) -> Result:
     if not present:
         return "SKIP", "no settings or hook files found to check"
     if mine:
-        return "FAIL", f"writable by {os.environ.get('USER', 'current user')}: " + ", ".join(_short(f) for f in mine[:4]) + (
-            " (if this is not the agent's user, re-run as that user)")
+        fix = MANAGED_HINTS.get(harness, "chown the settings and hook files to another user, or make them read-only")
+        return "FAIL", (f"writable by {os.environ.get('USER', 'current user')}: " + ", ".join(_short(f) for f in mine[:4])
+                        + f"; no managed tier: {fix}")
     return "PASS", "settings and hook files are not writable by the current user"
 
 
@@ -231,7 +245,7 @@ def claude_managed(*files: str) -> Result:
         if data.get("allowManagedHooksOnly") is True:
             return "PASS", f"managed settings with allowManagedHooksOnly ({_short(f)})"
         return "FAIL", f"{_short(f)} present but allowManagedHooksOnly is not true"
-    return "FAIL", "no managed-settings.json; repo-local .claude/ config can change hooks and rules"
+    return "FAIL", "no managed-settings.json; " + MANAGED_HINTS["claude-code"]
 
 
 # ----------------------------------------------------------------- secrets
@@ -287,16 +301,155 @@ def argv_secrets() -> Result:
     return ("FAIL", "secret-looking argv: " + ", ".join(hits[:5])) if hits else ("PASS", "no secret-looking process arguments")
 
 
+# ---------------------------------------------------------------- launchers
+
+
+def _read(path: str) -> str:
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(2_000_000)
+    except OSError:
+        return ""
+    return "" if b"\0" in data[:8192] else data.decode("utf-8", "replace")
+
+
+def _settings_refs(text: str, launcher: str, target: str) -> List[str]:
+    """Existing files named by --settings in a launcher, resolved like a shell would roughly."""
+    out = []
+    for raw in SETTINGS_REF_RE.findall(text):
+        p = os.path.expanduser(os.path.expandvars(raw.replace("${TARGET}", target).replace("$TARGET", target)))
+        for cand in ([p] if os.path.isabs(p) else [os.path.join(target, p), os.path.join(os.path.dirname(launcher), p)]):
+            if os.path.isfile(cand):
+                out.append(os.path.realpath(cand))
+                break
+    return out
+
+
+def settings_refs(target: str, listfile: str) -> None:
+    """Print settings files referenced by --settings in launchers (not a PASS/FAIL check)."""
+    with open(listfile, encoding="utf-8") as fh:
+        for f in (ln.strip() for ln in fh if ln.strip()):
+            for ref in _settings_refs(_read(f), f, target):
+                print(ref)
+
+
+def _ignore_globs(target: str) -> List[str]:
+    path = os.path.join(target, "security", "audit-ignore.txt")
+    if not os.path.isfile(path):
+        return []
+    with open(path, encoding="utf-8") as fh:
+        lines = [re.sub(r"\s+#.*$", "", ln).strip() for ln in fh if not ln.lstrip().startswith("#")]
+    return [ln for ln in lines if ln]
+
+
+def bypass(target: str, policy: str, pattern_file: str, listfile: str) -> Result:
+    pats = load_patterns(pattern_file)
+    globs = _ignore_globs(target)
+    with open(listfile, encoding="utf-8") as fh:
+        files = [ln.strip() for ln in fh if ln.strip()]
+    try:
+        pol = load_policy(policy)
+    except PolicyError:
+        pol = None
+    ignored, failing, exempt = 0, [], []
+    for f in files:
+        rel = os.path.relpath(f, target) if f.startswith(target.rstrip("/") + "/") else f
+        if any(fnmatch.fnmatch(rel, g) or fnmatch.fnmatch(f, g) for g in globs):
+            ignored += 1
+            continue
+        text = _read(f)
+        hit = next(((no, ln) for no, ln in enumerate(text.splitlines(), 1) if first_hit(pats, ln)), None)
+        if not hit:
+            continue
+        refs = [_read(r) for r in _settings_refs(text, f, target)]
+        names = AGENT_REF_RE.findall(text) or [n for r in refs for n in AGENT_REF_RE.findall(r)]
+        wired = "policy-hook.py" in text or any("policy-hook.py" in r for r in refs)
+        mode = None
+        if pol and names:
+            try:
+                mode = pol.agent(names[0]).mode
+            except PolicyError:
+                mode = None
+        if wired and mode == "deny-list":
+            exempt.append(f"{_short(rel)} ({names[0]})")
+        else:
+            failing.append(f"{_short(rel)}:{hit[0]}")
+    note = f"{len(files) - ignored} files" + (f", {ignored} ignored via security/audit-ignore.txt" if ignored else "")
+    if failing:
+        return "FAIL", "bypass flags in: " + ", ".join(failing[:4]) + (f" (+{len(failing) - 4} more)" if len(failing) > 4 else "")
+    if exempt:
+        note += "; exempt, deny-list mode with the hook wired (D5 compromise): " + ", ".join(exempt)
+    return "PASS", note
+
+
+# ---------------------------------------------------------------- listeners
+
+
+def _ps(pid: str, field: str) -> str:
+    try:
+        return subprocess.run(["ps", "-o", f"{field}=", "-p", pid], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _agent_ancestor(pid: str) -> str:
+    seen = 0
+    while pid and pid not in ("0", "1") and seen < 20:
+        args = _ps(pid, "args").split()
+        names = {os.path.basename(a) for a in args[:2]}
+        if names & AGENT_RUNTIMES:
+            return next(iter(names & AGENT_RUNTIMES))
+        pid, seen = _ps(pid, "ppid"), seen + 1
+    return ""
+
+
+def listeners(target: str) -> Result:
+    try:
+        out = subprocess.run(["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"], capture_output=True, text=True, timeout=30).stdout
+    except (OSError, subprocess.SubprocessError):
+        return "SKIP", "lsof not available"
+    fail, warn = [], []
+    for line in out.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 9:
+            continue
+        name = parts[-2] if parts[-1] == "(LISTEN)" else parts[-1]
+        if not re.match(r"^(\*|0\.0\.0\.0|\[::\]):", name):
+            continue
+        cmd, pid = parts[0], parts[1]
+        label = f"{cmd} pid {pid} {name}"
+        cwd = ""
+        try:
+            cwd = next((ln[1:] for ln in subprocess.run(["lsof", "-a", "-p", pid, "-d", "cwd", "-Fn"], capture_output=True,
+                                                         text=True, timeout=5).stdout.splitlines() if ln.startswith("n")), "")
+        except (OSError, subprocess.SubprocessError):
+            pass
+        runtime = _agent_ancestor(pid)
+        if runtime or cwd.startswith(target.rstrip("/") + "/") or cwd == target or target in _ps(pid, "args"):
+            fail.append(label + (f" (child of {runtime})" if runtime else " (under target)"))
+        elif label not in warn:
+            warn.append(label)
+    if fail:
+        return "FAIL", "; ".join(sorted(set(fail))[:4])
+    if warn:
+        return "WARN", f"{len(warn)} non-agent wildcard listener(s): " + "; ".join(warn[:3]) + " (review with lsof)"
+    return "PASS", "no wildcard listeners"
+
+
 CHECKS = {
     "policy-exact": policy_exact, "policy-config-coverage": policy_config_coverage,
     "policy-cred-coverage": policy_cred_coverage, "policy-domains": policy_domains, "policy-legs": policy_legs,
     "policy-ask": policy_ask, "policy-git": policy_git, "audit-log": audit_log, "ownership": ownership,
     "claude-hook": claude_hook, "claude-autoupdate": claude_autoupdate, "claude-sandbox": claude_sandbox,
     "claude-managed": claude_managed, "mcp-secrets": mcp_secrets, "argv-secrets": argv_secrets,
+    "bypass": bypass, "listeners": listeners,
 }
 
 
 def main(argv: List[str]) -> int:
+    if argv and argv[0] == "settings-refs":
+        settings_refs(*argv[1:])
+        return 0
     if not argv or argv[0] not in CHECKS:
         print("FAIL\tunknown check")
         return 0

@@ -4,7 +4,7 @@
 #
 # Format: one Python regex per line, searched (re.search, case-insensitive)
 # against the full command string exactly as the agent sent it. "#" lines are
-# comments; inline comments are not supported. Over-matching is safe.
+# comments; "#" after whitespace starts an inline comment. Over-matching is safe.
 #
 # Note: "git remote add" is deliberately NOT here. It is in the policy's
 # default "ask" list so it routes to a human (C-C3). "git remote set-url" is

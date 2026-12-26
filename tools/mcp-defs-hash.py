@@ -7,7 +7,7 @@ protocolVersion 2025-06-18, notifications/initialized, tools/list with
 pagination), canonicalises the tools (sorted by name; name, description,
 inputSchema) and hashes them.
 
-  mcp-defs-hash.py record [--config .mcp.json | --command "..."] [--lock PATH] [--print]
+  mcp-defs-hash.py record [--config|--mcp-config .mcp.json | --command "..."] [--lock PATH] [--print]
   mcp-defs-hash.py verify [--config .mcp.json | --command "..."] [--lock PATH] [--print]
   mcp-defs-hash.py print  [--config .mcp.json | --command "..."]
 
@@ -193,7 +193,8 @@ def load_servers(args: argparse.Namespace) -> Dict[str, Dict[str, Any]]:
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Record or verify a hash of each MCP server's tool definitions (C-D4).")
     ap.add_argument("action", choices=("record", "verify", "print"))
-    ap.add_argument("--config", default=".mcp.json", help="MCP config JSON (default: %(default)s)")
+    ap.add_argument("--config", "--mcp-config", dest="config", default=".mcp.json",
+                    help="MCP config JSON (default: %(default)s); --mcp-config is an alias")
     ap.add_argument("--command", help="a single stdio server command line instead of --config")
     ap.add_argument("--name", default="command", help="server name for --command (default: %(default)s)")
     ap.add_argument("--lock", default=DEFAULT_LOCK, help="lock file (default: %(default)s)")

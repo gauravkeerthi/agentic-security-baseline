@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # audit.sh: automated checks from checklists/baseline-checklist.md, by control ID.
 #
-# Prints "PASS|FAIL|SKIP  C-xx  description  (note)" lines grouped by tier and
-# exits 1 if any Tier 0 check fails. Reads only; writes nothing outside a temp dir.
+# Prints "PASS|FAIL|WARN|SKIP  C-xx  description  (note)" lines grouped by tier
+# and exits 1 if any Tier 0 check fails (WARN never fails). Paths listed (globs,
+# relative to the target) in security/audit-ignore.txt are skipped by the C-F1
+# bypass-flag grep; security/scan-baseline.txt suppresses known C-D3 findings. Reads only; writes nothing outside a temp dir.
 # Run it as the agent's OS user: several checks ask "can the current user write X".
 #
 # bash 3.2 compatible (macOS default); also runs on Linux.
@@ -67,13 +69,14 @@ fi
 [ "$HARNESS" = codex ] && HARNESS=openai-codex
 HARNESS=${HARNESS:-none}
 
-T0FAIL=0; NPASS=0; NFAIL=0; NSKIP=0; TIER=0
+T0FAIL=0; NPASS=0; NFAIL=0; NSKIP=0; NWARN=0; TIER=0
 res() { # STATUS ID DESCRIPTION [NOTE]
   local note=${4:-}
   printf '%-4s  %-5s  %s%s\n' "$1" "$2" "$3" "${note:+  ($note)}"
   case "$1" in
     PASS) NPASS=$((NPASS + 1)) ;;
     SKIP) NSKIP=$((NSKIP + 1)) ;;
+    WARN) NWARN=$((NWARN + 1)) ;;
     *) NFAIL=$((NFAIL + 1)); [ "$TIER" = 0 ] && T0FAIL=$((T0FAIL + 1)) ;;
   esac
 }
@@ -82,10 +85,21 @@ py_check() {
   local id=$1 desc=$2 out
   shift 2
   out=$(python3 "$TOOLS/_audit_checks.py" "$@" 2>&1 | tail -1)
-  case "$out" in PASS*|FAIL*|SKIP*) ;; *) out="FAIL	check crashed: $out" ;; esac
+  case "$out" in PASS*|FAIL*|SKIP*|WARN*) ;; *) out="FAIL	check crashed: $out" ;; esac
   res "${out%%	*}" "$id" "$desc" "${out#*	}"
 }
 first_lines() { head -3 "$1" | sed "s|$TARGET/||" | tr '\n' ';' | sed 's/;$//'; }
+
+# Launchers, scripts, plists, cron and shell profiles (C-F1, and --settings references for C-F2).
+find "$TARGET" \( -name .git -o -name node_modules -o -name __pycache__ -o -name .venv -o -path "$TARGET/security" \) -prune -o \
+  -type f \( -name '*.sh' -o -name '*.bash' -o -name '*.zsh' -o -name '*.py' -o -name '*.js' -o -name '*.mjs' -o -name '*.ts' \
+  -o -name '*.plist' -o -name '*.service' -o -name '*.timer' -o -name '*.json' -o -name '*.toml' -o -name '*.yaml' -o -name '*.yml' \
+  -o -name Makefile -o -name '*.cron' -o -name crontab -o -perm -0100 \) -print 2>/dev/null > "$TMPD/launchers"
+for f in "$HOME"/Library/LaunchAgents/*.plist /Library/LaunchDaemons/*.plist "$HOME/.zshrc" "$HOME/.bashrc" \
+         "$HOME/.bash_profile" "$HOME/.zprofile" "$HOME/.profile"; do
+  [ -r "$f" ] && printf '%s\n' "$f" >> "$TMPD/launchers"
+done
+crontab -l > "$TMPD/crontab" 2>/dev/null && printf '%s\n' "$TMPD/crontab" >> "$TMPD/launchers"
 
 # Candidate harness config files.
 CLAUDE_MANAGED=""
@@ -96,6 +110,8 @@ find "$TARGET" -maxdepth 5 -path '*/node_modules' -prune -o -path '*/.git' -prun
   -type f -path '*/.claude/settings*.json' -print 2>/dev/null > "$TMPD/claude_settings"
 [ -f "$HOME/.claude/settings.json" ] && printf '%s\n' "$HOME/.claude/settings.json" >> "$TMPD/claude_settings"
 [ -n "$CLAUDE_MANAGED" ] && printf '%s\n' "$CLAUDE_MANAGED" >> "$TMPD/claude_settings"
+python3 "$TOOLS/_audit_checks.py" settings-refs "$TARGET" "$TMPD/launchers" >> "$TMPD/claude_settings" 2>/dev/null
+sort -u "$TMPD/claude_settings" -o "$TMPD/claude_settings"
 CLAUDE_FILES=()
 while IFS= read -r f; do CLAUDE_FILES+=("$f"); done < "$TMPD/claude_settings"
 claude_check() { # ID DESC CHECK
@@ -109,7 +125,7 @@ for f in "$TARGET/.mcp.json" "$TARGET/.cursor/mcp.json" "$TARGET/.vscode/mcp.jso
 done
 EXT_DIRS=()
 for p in .claude/skills .claude/agents .claude/plugins .codex .gemini .cursor .github/copilot skills; do
-  [ -d "$TARGET/$p" ] && EXT_DIRS+=("$TARGET/$p")
+  [ -d "$TARGET/$p" ] && EXT_DIRS+=("$p")
 done
 POLICY_OK=0
 python3 "$TOOLS/_policy.py" validate "$POLICY" > "$TMPD/policy_validate" 2>&1 && POLICY_OK=1
@@ -129,20 +145,8 @@ echo "== Tier 0 =="
 TIER=0
 
 # C-F1: bypass flags in launchers, scripts, aliases, scheduled jobs.
-find "$TARGET" \( -name .git -o -name node_modules -o -name __pycache__ -o -name .venv -o -path "$TARGET/security" \) -prune -o \
-  -type f \( -name '*.sh' -o -name '*.bash' -o -name '*.zsh' -o -name '*.py' -o -name '*.js' -o -name '*.mjs' -o -name '*.ts' \
-  -o -name '*.plist' -o -name '*.service' -o -name '*.timer' -o -name '*.json' -o -name '*.toml' -o -name '*.yaml' -o -name '*.yml' \
-  -o -name Makefile -o -name '*.cron' -o -name crontab -o -perm -0100 \) -print 2>/dev/null > "$TMPD/launchers"
-for f in "$HOME"/Library/LaunchAgents/*.plist /Library/LaunchDaemons/*.plist "$HOME/.zshrc" "$HOME/.bashrc" \
-         "$HOME/.bash_profile" "$HOME/.zprofile" "$HOME/.profile"; do
-  [ -r "$f" ] && printf '%s\n' "$f" >> "$TMPD/launchers"
-done
-crontab -l > "$TMPD/crontab" 2>/dev/null && printf '%s\n' "$TMPD/crontab" >> "$TMPD/launchers"
-if python3 "$TOOLS/_policy.py" grep "$PATTERNS/bypass-flags.txt" --files-from "$TMPD/launchers" > "$TMPD/bypass" 2>&1; then
-  res PASS C-F1 "no permission-bypass flags in launchers, scripts, aliases or scheduled jobs" "$(wc -l < "$TMPD/launchers" | tr -d ' ') files"
-else
-  res FAIL C-F1 "permission-bypass flags found" "$(first_lines "$TMPD/bypass")"
-fi
+py_check C-F1 "no permission-bypass flags in launchers, scripts, aliases or scheduled jobs" \
+  bypass "$TARGET" "$POLICY" "$PATTERNS/bypass-flags.txt" "$TMPD/launchers"
 
 # C-F2: hook wired, policy valid, exact-match rules.
 case "$HARNESS" in
@@ -169,7 +173,8 @@ policy_check C-F2 "command rules are exact-match (anchored, no prefix wildcards)
 policy_check C-F4 "hook denies writes to config paths (config-paths pattern file)" policy-config-coverage "$TARGET"
 OWN_FILES=("$TOOLS/policy-hook.py" "$POLICY")
 [ ${#CLAUDE_FILES[@]} -gt 0 ] && OWN_FILES+=("${CLAUDE_FILES[@]}")
-py_check C-F4 "settings and hook files not writable by this user, or managed tier present" ownership "$([ -n "$CLAUDE_MANAGED" ] && echo 1 || echo 0)" "${OWN_FILES[@]}"
+py_check C-F4 "settings and hook files not writable by this user, or managed tier present" ownership "$HARNESS" \
+  "$([ -n "$CLAUDE_MANAGED" ] && echo 1 || echo 0)" "${OWN_FILES[@]}"
 
 # C-G4: credential read-deny; secrets in MCP configs and argv.
 if [ "$POLICY_OK" -eq 1 ]; then
@@ -220,7 +225,10 @@ fi
 
 # C-D3: scanner clean on extension dirs.
 if [ ${#EXT_DIRS[@]} -gt 0 ]; then
-  if python3 "$TOOLS/scan-extension.py" --fail-on high "${EXT_DIRS[@]}" > "$TMPD/scan" 2>&1; then
+  BASELINE=()
+  [ -f "$TARGET/security/scan-baseline.txt" ] && BASELINE=(--baseline security/scan-baseline.txt)
+  # Run from the fleet root with relative paths so baseline entries match.
+  if (cd "$TARGET" && python3 "$TOOLS/scan-extension.py" --fail-on high ${BASELINE[@]+"${BASELINE[@]}"} "${EXT_DIRS[@]}") > "$TMPD/scan" 2>&1; then
     res PASS C-D3 "extension scanner clean at high severity" "$(tail -1 "$TMPD/scan")"
   else
     res FAIL C-D3 "extension scanner clean at high severity" "$(tail -1 "$TMPD/scan"); run scan-extension.py to triage"
@@ -229,19 +237,8 @@ else
   res SKIP C-D3 "extension scanner clean at high severity" "no extension directories under target"
 fi
 
-# C-B4: listeners on non-loopback interfaces.
-if command -v lsof >/dev/null 2>&1; then
-  lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR > 1 && ($9 ~ /^\*:/ || $9 ~ /^0\.0\.0\.0:/ || $9 ~ /^\[::\]:/) { print $1 " " $3 " " $9 }' | sort -u > "$TMPD/listen"
-  # ponytail: agent-ish runtimes by process name; upgrade to process-tree attribution.
-  grep -Ei '^(node|python[0-9.]*|bun|deno|claude|codex|gemini|copilot|openclaw|goose|uvicorn|gunicorn|ruby|java|npm|npx|uv) ' "$TMPD/listen" > "$TMPD/listen_agent"
-  if [ -s "$TMPD/listen_agent" ]; then
-    res FAIL C-B4 "no agent runtime listens on a non-loopback interface" "$(first_lines "$TMPD/listen_agent")"
-  else
-    res PASS C-B4 "no agent runtime listens on a non-loopback interface" "$(wc -l < "$TMPD/listen" | tr -d ' ') other wildcard listener(s); review with lsof"
-  fi
-else
-  res SKIP C-B4 "no agent runtime listens on a non-loopback interface" "lsof not available"
-fi
+# C-B4: listeners on non-loopback interfaces. FAIL only for agent children or processes under the target.
+py_check C-B4 "nothing started by an agent listens on a non-loopback interface" listeners "$TARGET"
 
 echo
 echo "== Tier 1 =="
@@ -310,7 +307,7 @@ fi
 case "$HARNESS" in
   claude-code)
     if [ -n "$CLAUDE_MANAGED" ]; then py_check C-D5 "harness settings in the managed tier" claude-managed "$CLAUDE_MANAGED"
-    else res FAIL C-D5 "harness settings in the managed tier" "no managed-settings.json"; fi ;;
+    else res FAIL C-D5 "harness settings in the managed tier" "no managed tier: install adapters/claude-code/managed-settings.fragment.json as root-owned /Library/Application Support/ClaudeCode/managed-settings.json (Linux: /etc/claude-code/managed-settings.json)"; fi ;;
   *) res SKIP C-D5 "harness settings in the managed or admin tier" "not checkable for harness '$HARNESS'" ;;
 esac
 
@@ -330,7 +327,7 @@ else
 fi
 
 echo
-echo "$NPASS passed, $NFAIL failed, $NSKIP skipped. Tier 0 failures: $T0FAIL."
+echo "$NPASS passed, $NFAIL failed, $NWARN warnings, $NSKIP skipped. Tier 0 failures: $T0FAIL."
 echo "Items marked (human) in checklists/baseline-checklist.md still need a person."
 [ "$T0FAIL" -eq 0 ] || exit 1
 exit 0

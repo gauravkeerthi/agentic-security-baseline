@@ -120,7 +120,7 @@ targets() {
   fi
   {
     cat "$EXTRAS"
-    [ -f "$PATTERN_FILE" ] && grep -v '^[[:space:]]*#' "$PATTERN_FILE" | grep -v '^[[:space:]]*$'
+    [ -f "$PATTERN_FILE" ] && grep -v '^[[:space:]]*#' "$PATTERN_FILE" | sed 's/[[:space:]][[:space:]]*#.*$//; s/[[:space:]]*$//' | grep -v '^[[:space:]]*$'
   } | while IFS= read -r line; do
     case "$line" in
       "~/"*) for h in $(homes); do printf '%s/%s\n' "$h" "${line#\~/}"; done ;;

@@ -49,6 +49,12 @@ The installer:
 - records a manifest of what it installed, so a later `install.sh` upgrades only files you have not edited and reports the ones you have;
 - prints the harness-specific wiring steps (where to point the hook, which managed settings to set) rather than editing your harness config behind your back.
 
+To take a kit update, pull and re-run the installer. It upgrades only the files you have not modified, lists the ones you have as "locally modified, skipped" so you can merge them by hand, and never touches `agent-policy.yaml`:
+
+```bash
+cd ~/agentic-security-baseline && git pull && ./install.sh --target ~/your-fleet --harness claude-code
+```
+
 Then:
 
 ```bash

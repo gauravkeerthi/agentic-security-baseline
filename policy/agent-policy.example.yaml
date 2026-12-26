@@ -16,6 +16,8 @@ fleet_root: ~/fleet                       # the checkout your agents run in
 
 # Hard stop. A file, outside the repo, that the hook checks before every call.
 # Create it to stop every agent on this host within one tool call.
+# If the stop file lives in a config dir you list in credential-paths.txt,
+# exempt it there so agents can read it: (^|/)\.config/your-fleet/(?!STOP$)
 stop_file: ~/.fleet-stop
 # More stop files (relative to fleet_root); any one that exists stops every agent.
 stop_files_extra: []

@@ -17,6 +17,10 @@ from urllib.parse import urlsplit
 from _policy import AgentConfig
 
 AUDIENCE_FIELDS = {"chatId", "chat_id", "to", "recipients", "members"}
+# Only calls that send or change something are audience-gated; reads with a chatId are not.
+SEND_CLASS_WORDS = {"send", "reply", "create", "post", "update", "forward", "invite"}
+ATTENDEE_CLASS_WORDS = {"create", "update"}
+INLINE_COMMENT_RE = re.compile(r"\s+#.*$")
 # ponytail: browser servers by name; add yours here (or make it a policy key) if you run another.
 BROWSER_PREFIXES = ("mcp__claude-in-chrome__", "mcp__playwright__")
 BROWSER_NAV = {"mcp__claude-in-chrome__navigate", "mcp__playwright__browser_navigate"}
@@ -44,8 +48,15 @@ def origin(url: Any) -> Optional[str]:
 
 
 def read_list(path: str) -> List[str]:
+    """Non-blank lines; "#" at line start or after whitespace starts a comment."""
     with open(path, encoding="utf-8") as fh:
-        return [ln.strip() for ln in fh if ln.strip() and not ln.lstrip().startswith("#")]
+        lines = [INLINE_COMMENT_RE.sub("", ln).strip() for ln in fh if not ln.lstrip().startswith("#")]
+    return [ln for ln in lines if ln]
+
+
+def words(name: str) -> List[str]:
+    """transitionIssue -> [transition, issue]; send-chat-message -> [send, chat, message]."""
+    return [w.lower() for w in re.findall(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|[0-9]+", name)]
 
 
 def append_line(path: str, line: str, mode: int = 0o640) -> None:
@@ -92,9 +103,10 @@ def _ids(value: Any) -> Optional[List[str]]:
     return None
 
 
-def audience_reason(ac: AgentConfig, tin: Dict[str, Any]) -> Optional[str]:
-    """Deny reason if a recipient or attendee falls outside the agent's audience."""
-    values = list(_find_keys(tin, AUDIENCE_FIELDS))
+def audience_reason(ac: AgentConfig, tool: str, tin: Dict[str, Any]) -> Optional[str]:
+    """Deny reason if a send/create-class call reaches outside the agent's audience."""
+    tool_words = set(words(tool.split("__", 2)[-1]))
+    values = list(_find_keys(tin, AUDIENCE_FIELDS)) if tool_words & SEND_CLASS_WORDS else []
     if values and ac.audience_file:
         if not os.path.isfile(ac.audience_file):
             return f"audience_file {ac.audience_file} is missing; recipient calls are denied"
@@ -106,7 +118,7 @@ def audience_reason(ac: AgentConfig, tin: Dict[str, Any]) -> Optional[str]:
             bad = [i for i in ids if i not in allowed]
             if bad:
                 return f"recipient(s) not in audience_file: {', '.join(bad[:3])}"
-    if ac.attendee_domains:
+    if ac.attendee_domains and tool_words & ATTENDEE_CLASS_WORDS:
         for v in _find_keys(tin, {"attendees"}):
             addrs = _ids(v)
             if addrs is None:
