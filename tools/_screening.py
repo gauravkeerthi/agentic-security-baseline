@@ -55,47 +55,106 @@ def _resolve(value: str, cwd: str) -> str:
 class ScreeningMixin:
     """Shell screening; expects the attributes and path helpers of policy-hook's _Checker."""
 
+    # -- helpers -----------------------------------------------------------------
+    def _soft(self, d: Decision) -> Decision:
+        """Attended deny-list sessions ask a human instead of denying (for marked cases)."""
+        if d.decision == "deny" and self.attended_dl:
+            return Decision("ask", f"{d.reason} (a human must approve)", d.rule, detail=d.detail)
+        return d
+
+    def _unparseable(self, why: str) -> Decision:
+        return self._soft(_deny(f"unparseable: {why}", "unparseable"))
+
+    @staticmethod
+    def _cmd_text(eff: List[str]) -> str:
+        """The segment from its command position: program name without its directory."""
+        return " ".join([os.path.basename(eff[0])] + [shlex.quote(a) for a in eff[1:]]) if eff else ""
+
+    @staticmethod
+    def _expand(token: str, assigned: Dict[str, str]) -> str:
+        return VAR_RE.sub(lambda m: assigned.get(m.group(1), os.environ.get(m.group(1), m.group(0))), token)
+
+    def _rule_hit(self, seg: _shell.Segment, eff: List[str]):
+        """First (pattern, markers, source) that fires for this segment, honouring anchoring."""
+        cmd = self._cmd_text(eff)
+        alt = self._cmd_text(eff[1:]) if eff[:1] == ["sudo"] else ""
+        for pat, marks, source in self.rules:
+            if "whole" in marks:
+                continue
+            if "anywhere" in marks:
+                hit = pat.search(seg.regex_text)
+            else:
+                hit = pat.match(cmd) or (alt and pat.match(alt))
+            if hit:
+                return pat, marks, source
+        return None
+
+    def _rule_deny(self, pat, marks, source: str, prefix: str = "") -> Decision:
+        d = _deny(f"{prefix}matches {source}: {pat.pattern[:60]}", "dangerous_command", pat.pattern)
+        return self._soft(d) if "ask" in marks else d
+
+    # -- shell -------------------------------------------------------------------
     def _screen(self, cmd: str, depth: int) -> Decision:
         if depth > MAX_DEPTH:
-            return _deny("unparseable: nesting too deep", "unparseable")
+            return self._unparseable("nesting too deep")
         if CONTROL_RE.search(cmd):
             return _deny("control characters in command", "control_chars")
         try:
             parsed = _shell.parse(cmd)
         except _shell.Unparseable as exc:
-            return _deny(f"unparseable: {exc}", "unparseable")
+            return self._unparseable(str(exc))
         segs, subs = parsed.segments, parsed.subs
         if not segs and not subs:
             return _deny("empty command", "unparseable")
         one = len(segs) == 1 and not subs and not segs[0].redirects and not segs[0].stdin_data
         raw = cmd.strip() if one else None
+        # Per-segment context: variables assigned and directory established by earlier segments.
+        ctx: List[Any] = []
+        assigned: Dict[str, str] = {}
+        cwd = self.cwd
+        for seg in segs:
+            ctx.append((dict(assigned), cwd))
+            assigned.update(_shell.assignments(seg.argv) or {})
+            eff = [self._expand(t, assigned) for t in _shell.effective(seg.argv)]
+            if eff and eff[0] in ("cd", "pushd") and seg.pipe_from is None:
+                target = next((a for a in eff[1:] if not a.startswith("-")), "~")
+                cwd = _resolve(target, cwd)
 
         def label(i: int) -> str:
             return f"segment {i + 1} `{segs[i].text[:80]}`: " if len(segs) > 1 else ""
 
+        def in_ctx(i: int, fn, *args):
+            saved, self.cwd = self.cwd, ctx[i][1]
+            try:
+                return fn(*args)
+            finally:
+                self.cwd = saved
+
         # Pass 1: the dangerous tier, every segment, so the most useful reason wins.
         infos: List[Dict[str, Any]] = []
-        for i, seg in enumerate(segs):
-            d, info = self._danger(seg, segs, i, depth)
-            if d is not None:
-                return _deny(label(i) + d.reason, d.rule, d.detail)
-            infos.append(info)
         results: List[Decision] = []
+        for i, seg in enumerate(segs):
+            d, info = in_ctx(i, self._danger, seg, segs, i, depth, ctx[i][0])
+            if d is not None and d.decision == "deny":
+                return _deny(label(i) + d.reason, d.rule, d.detail)
+            if d is not None:
+                info["asks"].insert(0, Decision(d.decision, label(i) + d.reason, d.rule, detail=d.detail))
+            infos.append(info)
         for sub in subs:
             d = self._screen(sub, depth + 1)
             if d.decision == "deny":
                 return _deny(f"command substitution `{sub[:60]}`: {d.reason}", d.rule, d.detail)
             results.append(d)
-        for key, pats in (("dangerous_commands", self.pol.patterns["dangerous_commands"]),
-                          ("network-to-shell", self.extra["network-to-shell"]), ("bypass-flags", self.extra["bypass-flags"])):
-            pat = first_hit(pats, parsed.text)  # backstop for patterns spanning segments (heredoc data excluded)
-            if pat:
-                return _deny(f"whole command matches {key}", "dangerous_command", pat.pattern)
+        unquoted = _shell.strip_quoted(parsed.text)
+        for pat, marks, source in self.rules:  # backstop: pipe-spanning families only
+            if ("whole" in marks or source == "network-to-shell") and pat.search(unquoted):
+                d = self._rule_deny(pat, marks, source, "whole command ")
+                if d.decision == "deny":
+                    return d
+                results.append(d)
         # Pass 2: ask list, mode (exact allow list or deny-list), script inspection.
-        assigned: Dict[str, str] = {}
         for i, seg in enumerate(segs):
-            assigned.update(_shell.assignments(seg.argv) or {})
-            d = self._mode(seg, infos[i], raw, dict(assigned))
+            d = in_ctx(i, self._mode, seg, infos[i], raw, ctx[i][0])
             if d.decision == "deny":
                 return _deny(label(i) + d.reason, d.rule, d.detail)
             results.append(d)
@@ -115,7 +174,7 @@ class ScreeningMixin:
             if segs[j].pipe_from is None:
                 break
             down = _shell.effective(segs[j].argv)
-            if down and _inspect.INTERPRETER_RE.match(os.path.basename(down[0])):
+            if down and _inspect.INTERPRETER_RE.match(os.path.basename(down[0])) and self._executes_stdin(down):
                 return os.path.basename(down[0])
         return ""
 
@@ -132,12 +191,15 @@ class ScreeningMixin:
                 if d.decision == "ask":
                     info["asks"].append(d)
             elif consumer:
-                pat = first_hit(self.pol.patterns["dangerous_commands"], f"{consumer} -c {shlex.quote(flat)}")
+                code = self._cmd_text([consumer, "-c", flat])
+                pat = first_hit(self.pol.patterns["dangerous_commands"], code)
                 if pat:
-                    return _deny(f"heredoc code for {consumer} matches dangerous_commands", "dangerous_command", pat.pattern)
+                    return _deny(f"heredoc code for {consumer} matches dangerous_commands: {pat.pattern[:60]}",
+                                 "dangerous_command", pat.pattern)
             pat = first_hit(self.extra["network-to-shell"], flat)
             if pat:
-                return _deny("heredoc or here-string contains network-to-shell", "dangerous_command", pat.pattern)
+                return _deny(f"heredoc or here-string contains network-to-shell: {pat.pattern[:60]}",
+                             "dangerous_command", pat.pattern)
             for tok in TOKEN_SPLIT_RE.split(body):
                 verdict = self._cred_verdict(tok, "heredoc mentions") if tok else None
                 if verdict and verdict.decision == "deny":
@@ -146,19 +208,21 @@ class ScreeningMixin:
                     info["asks"].append(verdict)
         return None
 
-    def _danger(self, seg: _shell.Segment, segs: List[_shell.Segment], idx: int, depth: int):
-        """Dangerous-tier checks for one segment: (deny or None, info for pass 2)."""
-        eff = _shell.effective(seg.argv)
+    def _danger(self, seg: _shell.Segment, segs: List[_shell.Segment], idx: int, depth: int, assigned: Dict[str, str]):
+        """Dangerous-tier checks for one segment: (deny/ask or None, info for pass 2)."""
+        eff = [self._expand(t, assigned) for t in _shell.effective(seg.argv)]
         name = os.path.basename(eff[0]) if eff else ""
         info: Dict[str, Any] = {"eff": eff, "name": name, "notes": [], "inner": [], "asks": [], "writes": []}
         if eff and ("$" in eff[0] or "`" in eff[0] or _shell.SUBST in eff[0]):
-            return _deny(f"unparseable: command name built at run time ({eff[0][:40]}) cannot be screened", "unparseable"), info
-        for key, pats in (("dangerous_commands", self.pol.patterns["dangerous_commands"]),
-                          ("network-to-shell", self.extra["network-to-shell"]), ("bypass-flags", self.extra["bypass-flags"])):
-            pat = first_hit(pats, seg.regex_text)
-            if pat:
-                return _deny(f"matches {key}", "dangerous_command", pat.pattern), info
-        cands = [t for tok in seg.argv for t in [tok] + ([tok.split("=", 1)[1]] if tok.startswith("-") and "=" in tok else [])]
+            return self._unparseable(f"command name built at run time ({eff[0][:40]}) cannot be screened"), info
+        hit = self._rule_hit(seg, eff)
+        if hit:
+            d = self._rule_deny(*hit)
+            if d.decision == "deny":
+                return d, info
+            info["asks"].append(d)
+        argv = [self._expand(t, assigned) for t in seg.argv]
+        cands = [t for tok in argv for t in [tok] + ([tok.split("=", 1)[1]] if tok.startswith("-") and "=" in tok else [])]
         for cand in cands + [t for _, t in seg.redirects]:
             verdict = self._cred_verdict(cand, "names")
             if verdict and verdict.decision == "deny":
@@ -174,7 +238,7 @@ class ScreeningMixin:
         try:
             inners = _shell.inner_commands(eff)
         except _shell.Unparseable as exc:
-            return _deny(f"unparseable: {exc}", "unparseable"), info
+            return self._unparseable(str(exc)), info
         for inner in inners:
             d = self._screen(inner, depth + 1)
             if d.decision == "deny":
@@ -183,14 +247,16 @@ class ScreeningMixin:
         d = self._stdin_data(seg, segs, idx, name, depth, info)
         if d is not None:
             return d, info
-        reason = self._pipeline(seg, segs, eff, name, writes)
-        if reason:
-            return _deny(reason, "pipeline"), info
+        d = self._pipeline(seg, segs, eff, name, writes)
+        if d is not None:
+            if d.decision == "deny":
+                return d, info
+            info["asks"].append(d)
         if self.deny_list and name == "git":
             reason = self._git_rules(eff)
             if reason:
                 return _deny(reason, "git"), info
-        for host in _inspect.url_hosts(seg.argv):
+        for host in _inspect.url_hosts(argv):
             if self._exfil(host):
                 return _deny(f"URL host {host} is an exfil-friendly service", "exfil_domain"), info
         out = _inspect.download_output(eff) if name in ("curl", "wget") else None
@@ -226,8 +292,7 @@ class ScreeningMixin:
                 if not self._under(_resolve(target, self.cwd), self.roots):
                     return _deny(f"writes outside write_roots: {target}", "write_roots")
             rule = "shell_allow"
-        expand = lambda t: VAR_RE.sub(lambda m: assigned.get(m.group(1), os.environ.get(m.group(1), m.group(0))), t)
-        target = _inspect.script_target([expand(t) for t in eff], [self.cwd, self.pol.fleet_root, os.getcwd()])
+        target = _inspect.script_target(eff, [self.cwd, self.pol.fleet_root, os.getcwd()])
         if target and ac.inspect_scripts and name != "eval":
             if self._under(target, self.roots):
                 notes.append(f"not inspected (under write roots): {target}")
@@ -241,30 +306,41 @@ class ScreeningMixin:
         notes = notes or ["allowed (deny-list mode)" if self.deny_list else "matches shell.allow"]
         return Decision("allow", "; ".join(notes), rule, cap_class=pushes)
 
+    @staticmethod
+    def _executes_stdin(eff: List[str]) -> bool:
+        """True when an interpreter will run its stdin (no -c/-e program and no script file)."""
+        for a in eff[1:]:
+            if a in ("-", "-s"):
+                return True
+            if a in ("-c", "-e", "-E", "-m", "-p", "--eval", "--command") or re.fullmatch(r"-[a-zA-Z]*c", a):
+                return False
+            if not a.startswith("-"):
+                return False
+        return True
+
     def _pipeline(self, seg: _shell.Segment, segs: List[_shell.Segment], eff: List[str], name: str,
-                  writes: List[str]) -> Optional[str]:
+                  writes: List[str]) -> Optional[Decision]:
         is_dump = name in ENV_DUMPERS and (name != "env" or len(eff) == 1) and (name != "export" or "-p" in eff)
         if is_dump and writes:
-            return f"environment dump redirected to {writes[0]}"
+            return self._soft(_deny(f"environment dump redirected to {writes[0]}", "pipeline"))
         if seg.pipe_from is None:
             return None
-        receiver = name
-        if name == "xargs":
-            inner = _shell.inner_commands(eff)
-            receiver = os.path.basename(inner[0].split()[0]) if inner and inner[0].split() else ""
+        if _inspect.INTERPRETER_RE.match(name) and self._executes_stdin(eff):
+            up = segs[seg.pipe_from]
+            return _deny(f"pipes the output of `{up.text[:60]}` into {name}, which executes its input", "pipeline")
         j: Optional[int] = seg.pipe_from
         while j is not None:
             up = _shell.effective(segs[j].argv)
             up_name = os.path.basename(up[0]) if up else ""
-            if _inspect.INTERPRETER_RE.match(receiver) and (up_name in FETCHERS or up_name in DECODERS):
-                return f"pipes the output of `{segs[j].text[:60]}` into an interpreter ({receiver})"
             if up_name in ENV_DUMPERS and (up_name != "env" or len(up) == 1):
-                return f"receives an environment dump from `{segs[j].text[:60]}`"
+                return self._soft(_deny(f"receives an environment dump from `{segs[j].text[:60]}`", "pipeline"))
             j = segs[j].pipe_from
         return None
 
     @staticmethod
     def _git_rules(eff: List[str]) -> Optional[str]:
+        """Deny-list git tier: new remotes, and pushes to any remote other than origin.
+        Force, mirror and delete pushes are denied by dangerous-commands.txt."""
         args, i = eff[1:], 0
         while i < len(args) and args[i].startswith("-"):
             i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
@@ -273,8 +349,8 @@ class ScreeningMixin:
             return f"git remote {rest[0]} (new git remotes are in the dangerous tier)"
         if sub == "push":
             targets = [a for a in rest if not a.startswith("-")]
-            if targets not in (["origin", "main"], ["origin", "master"]):
-                return "git push to anything but origin main|master"
+            if targets and targets[0] != "origin":
+                return f"git push to {targets[0]} (only origin is allowed)"
         return None
 
     @staticmethod

@@ -21,8 +21,10 @@ from urllib.parse import urlsplit
 TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
 INTERPRETER_RE = re.compile(r"^(bash|sh|zsh|dash|ksh|python[0-9.]*|node|perl|ruby|deno|bun|php|lua|osascript|pwsh)$")
 SCRIPT_RUNNER_RE = re.compile(r"^(bash|sh|zsh|dash|ksh|python[0-9.]*|node|perl|ruby)$")
-# Executables from system locations are binaries, not scripts to inspect.
-SYSTEM_PREFIXES = ("/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/local/bin/", "/opt/homebrew/bin/", "/System/")
+# Binaries under these roots are installed programs, not downloaded scripts; text
+# scripts there are still inspected.
+SYSTEM_PREFIXES = ("/Applications/", "/usr/", "/bin/", "/sbin/", "/opt/", "/Library/", "/System/",
+                   os.path.join(os.path.expanduser("~"), "Applications") + "/")
 # .bin is not here: model weights and firmware images. .sh from an exfil host is denied by the host check.
 EXEC_DOWNLOAD_EXTS = {".exe", ".dmg", ".pkg", ".app", ".command", ".scpt", ".msi"}
 URL_RE = re.compile(r"https?://[^\s\"'<>|;&)]+", re.I)
@@ -54,9 +56,21 @@ def script_target(eff: List[str], bases: List[str]) -> Optional[str]:
                 return None  # module or inline code, not a file (inline code is screened elsewhere)
             args = args[1:]
         return _locate(args[0], bases) if args else None
-    if "/" in eff[0] and not eff[0].startswith(SYSTEM_PREFIXES):
-        return _locate(eff[0], bases)
+    if "/" in eff[0]:
+        path = _locate(eff[0], bases)
+        if path.startswith(SYSTEM_PREFIXES) and _is_binary(path):
+            return None
+        return path
     return None
+
+
+def _is_binary(path: str) -> bool:
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(8192)
+    except OSError:
+        return True  # missing or unreadable program in a system location: not a script to inspect
+    return b"\0" in head or head[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\x7fELF")
 
 
 def sha256_file(path: str) -> str:

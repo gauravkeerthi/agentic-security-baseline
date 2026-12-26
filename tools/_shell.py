@@ -192,7 +192,10 @@ def _prepass(cmd: str) -> Tuple[str, List[str], List[str]]:
             if nxt == "\n" and quote is None:
                 i += 2  # line continuation
                 continue
-            out.append(cmd[i:i + 2])
+            if quote is None and nxt and nxt in "();<>|&":
+                out.append(f"'{nxt}'")  # escaped operator (find \( ... \)) is a literal word
+            else:
+                out.append(cmd[i:i + 2])
             i += 2
             continue
         if c == "$" and nxt == "(":
@@ -327,6 +330,23 @@ def parse(cmd: str) -> Parsed:
         i += 1
     close(False)
     return Parsed(segments, subs, text)
+
+
+def strip_quoted(text: str) -> str:
+    """text with the contents of quoted strings removed (quotes kept), for
+    whole-command patterns that must not fire on data inside strings."""
+    out, quote = [], None
+    for c in text:
+        if quote:
+            if c == quote:
+                quote = None
+                out.append(c)
+        elif c in "'\"":
+            quote = c
+            out.append(c)
+        else:
+            out.append(c)
+    return "".join(out)
 
 
 def assignments(argv: List[str]) -> Optional[dict]:

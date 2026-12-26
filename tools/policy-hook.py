@@ -108,6 +108,12 @@ class _Checker(ScreeningMixin):
         for name in EXTRA_PATTERNS:
             path = os.path.join(pdir, f"{name}.txt")
             self.extra[name] = load_patterns(path if os.path.isfile(path) else os.path.join(_policy.DEFAULT_PATTERNS_DIR, f"{name}.txt"))
+        # (pattern, markers, source) for segment screening; see patterns/dangerous-commands.txt.
+        marks = _policy.pattern_markers(pol.pattern_paths["dangerous_commands"])
+        self.rules = [(p, marks.get(p.pattern, set()), "dangerous_commands") for p in pol.patterns["dangerous_commands"]]
+        self.rules += [(p, set(), "network-to-shell") for p in self.extra["network-to-shell"]]
+        self.rules += [(p, {"anywhere"}, "bypass-flags") for p in self.extra["bypass-flags"]]
+        self.attended_dl = self.deny_list and not unattended
         cdir = os.path.dirname(pol.pattern_paths["credential_paths"])
         self.scanner_dir = cdir if all(os.path.isfile(os.path.join(cdir, f"{n}.txt")) for n in SCANNER_PATTERNS) \
             else _policy.DEFAULT_PATTERNS_DIR
@@ -277,8 +283,8 @@ class _Checker(ScreeningMixin):
         elif not self.deny_list:
             return _deny(f"{tool} is not an exact entry in mcp.allow for {ac.name}", "mcp_allow")
         elif ask_entry or sends:
-            return _deny(f"{tool} is an unlisted action tool ('{ask_entry or name}'); list it in mcp.allow to permit it",
-                         "mcp_action")
+            return self._soft(_deny(f"{tool} is an unlisted action tool ('{ask_entry or name}'); "
+                                    "list it in mcp.allow to permit it", "mcp_action"))
         else:
             d = Decision("allow", f"{tool} allowed (deny-list mode)", "mcp_deny_list")
         reason = _gates.audience_reason(ac, tool, tin)
@@ -286,6 +292,8 @@ class _Checker(ScreeningMixin):
             return _deny(reason, "audience")
         if _gates.is_browser_call(tool, tin):
             decision, why, rule, extra, self.navigated = _gates.browser(ac, tool, tin, self.session, self.unattended)
+            if decision == "deny" and "no known tab origin" in why:
+                return self._soft(Decision(decision, why, rule, extra=extra))
             if decision == "deny" or (decision == "ask" and d.decision == "allow"):
                 return Decision(decision, why, rule, extra=extra)
             d.reason = f"{d.reason}; {why}"

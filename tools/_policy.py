@@ -118,6 +118,26 @@ def read_pattern_lines(path: str) -> List[Tuple[int, str]]:
     return out
 
 
+MARKERS = {"anywhere", "whole", "ask"}
+
+
+def pattern_markers(path: str) -> Dict[str, set]:
+    """{pattern: markers} from inline comments such as `# anywhere ask`.
+    anywhere: search the whole segment text instead of anchoring at the command;
+    whole: also (only) check the whole command line, for pipe-spanning families;
+    ask: an attended deny-list session asks instead of denying."""
+    out: Dict[str, set] = {}
+    with open(path, encoding="utf-8") as fh:
+        for ln in fh:
+            if ln.lstrip().startswith("#") or not ln.strip():
+                continue
+            m = _INLINE_COMMENT_RE.search(ln.rstrip("\n"))
+            pat = _INLINE_COMMENT_RE.sub("", ln.rstrip("\n")).strip()
+            words = set(m.group(0).replace("#", " ").lower().split()) if m else set()
+            out[pat] = words & MARKERS
+    return out
+
+
 def load_patterns(path: str, flags: int = re.IGNORECASE) -> List[Pattern[str]]:
     """Compile a pattern file. Case-insensitive by default: over-matching a
     deny pattern is safe, and macOS file systems are case-insensitive."""
