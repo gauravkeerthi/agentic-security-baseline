@@ -2,14 +2,17 @@
 
 parse(cmd) splits a command line into simple commands ("segments") on ;, &&,
 ||, |, |&, &, ( and ) and newlines; strips redirections (keeping their targets
-so the hook can check them as paths); and extracts $(...) and backtick
-command substitutions so the hook can screen them as compound commands of
-their own. inner_commands() returns the strings that bash -c / sh -c / zsh -c,
-xargs and eval would execute, for recursive screening.
+so the hook can check them as paths); extracts $(...) and backtick command
+substitutions so the hook can screen them as compound commands of their own;
+and lifts heredoc bodies (<<WORD, <<-WORD, <<'WORD') and here-string operands
+(<<< word) out of the command as data attached to their segment. Bodies of
+unquoted-delimiter heredocs still expand $(...), so those substitutions are
+extracted too. inner_commands() returns the strings that bash -c / sh -c /
+zsh -c, xargs and eval would execute, for recursive screening.
 
 Anything the parser cannot make sense of raises Unparseable, and the hook
-denies: heredocs and here-strings, process substitution <( >(, unbalanced
-quotes or parentheses, unknown operator runs.
+denies: process substitution <( >(, unbalanced quotes or parentheses, unknown
+operator runs, here-strings whose operand runs a command substitution.
 
 This is a screening parser, not a shell: it errs towards splitting more and
 denying when unsure. Words are not expanded ($VAR, globs, ~ stay literal).
@@ -23,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
 SUBST = "__cmdsubst__"
+HEREDOC_RE = re.compile(r"^__heredoc(\d+)__$")
 SEPARATORS = {";", "&&", "||", "&", "(", ")"}
 PIPES = {"|", "|&"}
 REDIRECTS = {">", ">>", "<", ">|", "<>", "&>", "&>>", ">&", "<&"}
@@ -31,6 +35,7 @@ KEYWORDS = {"!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "wh
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
 XARGS_VALUE_OPTS = {"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a", "-R", "-S"}
 ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+WORD_END = " \t\n;&|()<>"
 
 
 class Unparseable(ValueError):
@@ -42,6 +47,7 @@ class Segment:
     argv: List[str]
     redirects: List[Tuple[str, str]] = field(default_factory=list)  # (operator, target)
     pipe_from: Optional[int] = None  # index of the segment whose output is piped in
+    stdin_data: List[str] = field(default_factory=list)  # heredoc bodies and here-string operands
 
     @property
     def text(self) -> str:
@@ -49,13 +55,69 @@ class Segment:
 
     @property
     def regex_text(self) -> str:
-        """Text for deny-pattern matching: argv plus redirections."""
+        """Text for deny-pattern matching: argv plus redirections (not stdin data)."""
         return " ".join([self.text] + [f"{op} {shlex.quote(t)}" for op, t in self.redirects]).strip()
 
 
+@dataclass
+class Parsed:
+    segments: List[Segment]
+    subs: List[str]  # command substitution strings, screened recursively by the hook
+    text: str  # the command with substitutions and heredoc bodies lifted out
+
+
+def _read_word(s: str, j: int) -> Tuple[str, bool, int]:
+    """Shell word at s[j:] with quotes removed: (word, was_quoted, end index)."""
+    out, quoted = [], False
+    while j < len(s) and s[j] not in WORD_END:
+        c = s[j]
+        if c in "'\"":
+            end = s.find(c, j + 1)
+            if end < 0:
+                raise Unparseable("unbalanced quotes in heredoc delimiter or here-string")
+            out.append(s[j + 1:end])
+            quoted, j = True, end + 1
+        elif c == "\\" and j + 1 < len(s):
+            out.append(s[j + 1])
+            quoted, j = True, j + 2
+        else:
+            out.append(c)
+            j += 1
+    return "".join(out), quoted, j
+
+
+def _heredoc_start(s: str, i: int) -> Tuple[str, bool, bool, int]:
+    """At s[i:] == '<<' (not '<<<'): (delimiter, strip_tabs, quoted, index after it)."""
+    j = i + 2
+    dash = j < len(s) and s[j] == "-"
+    j += dash
+    while j < len(s) and s[j] in " \t":
+        j += 1
+    word, quoted, j = _read_word(s, j)
+    if not word:
+        raise Unparseable("heredoc without a delimiter")
+    return word, dash, quoted, j
+
+
+def _heredoc_bodies(s: str, pos: int, pending: List[Tuple[str, bool, bool]]) -> Tuple[List[Tuple[str, bool]], int]:
+    """Consume heredoc bodies starting at s[pos:]: ([(body, quoted)], index after the last terminator)."""
+    bodies = []
+    for delim, dash, quoted in pending:
+        lines = []
+        while pos <= len(s):
+            nl = s.find("\n", pos)
+            line = s[pos:] if nl < 0 else s[pos:nl]
+            pos = len(s) + 1 if nl < 0 else nl + 1
+            if (line.lstrip("\t") if dash else line) == delim:
+                break
+            lines.append(line)
+        bodies.append(("\n".join(lines), quoted))
+    return bodies, min(pos, len(s))
+
+
 def _find_close(s: str, i: int, opener: str = "(", closer: str = ")") -> int:
-    """Index of the closer matching an already-consumed opener at s[i-1]."""
-    depth, quote = 1, None
+    """Index of the closer matching an already-consumed opener at s[i-1]; heredoc-aware."""
+    depth, quote, pending = 1, None, []
     while i < len(s):
         c = s[i]
         if quote:
@@ -69,6 +131,17 @@ def _find_close(s: str, i: int, opener: str = "(", closer: str = ")") -> int:
             continue
         elif c in "'\"":
             quote = c
+        elif s.startswith("<<<", i):
+            i += 3
+            continue
+        elif s.startswith("<<", i):
+            delim, dash, quoted, i = _heredoc_start(s, i)
+            pending.append((delim, dash, quoted))
+            continue
+        elif c == "\n" and pending:
+            _, i = _heredoc_bodies(s, i + 1, pending)
+            pending = []
+            continue
         elif c == opener:
             depth += 1
         elif c == closer:
@@ -79,11 +152,32 @@ def _find_close(s: str, i: int, opener: str = "(", closer: str = ")") -> int:
     raise Unparseable("unbalanced command substitution")
 
 
-def _prepass(cmd: str) -> Tuple[str, List[str]]:
-    """Quote-aware pass: extract substitutions, newlines -> ';', drop comments,
-    reject heredocs and process substitution."""
+def _body_substitutions(body: str) -> List[str]:
+    """$(...) and backtick substitutions inside an unquoted-delimiter heredoc body."""
+    subs, i = [], 0
+    while i < len(body):
+        if body.startswith("$(", i):
+            end = _find_close(body, i + 2)
+            subs.append(body[i + 2:end])
+            i = end + 1
+        elif body[i] == "`":
+            end = body.find("`", i + 1)
+            if end < 0:
+                raise Unparseable("unbalanced backtick in heredoc")
+            subs.append(body[i + 1:end])
+            i = end + 1
+        else:
+            i += 2 if body[i] == "\\" else 1
+    return subs
+
+
+def _prepass(cmd: str) -> Tuple[str, List[str], List[str]]:
+    """Quote-aware pass: extract substitutions, lift heredoc/here-string data out,
+    newlines -> ';', drop comments, reject process substitution."""
     out: List[str] = []
     subs: List[str] = []
+    data: List[str] = []
+    pending: List[Tuple[str, bool, bool, int]] = []
     i, quote = 0, None
     while i < len(cmd):
         c = cmd[i]
@@ -124,10 +218,35 @@ def _prepass(cmd: str) -> Tuple[str, List[str]]:
         elif quote is None:
             if c in "<>" and nxt == "(":
                 raise Unparseable("process substitution")
+            if cmd.startswith("<<<", i):
+                j = i + 3
+                while j < len(cmd) and cmd[j] in " \t":
+                    j += 1
+                raw_start = j
+                word, quoted, j = _read_word(cmd, j)
+                raw = cmd[raw_start:j]
+                if ("$(" in raw or "`" in raw) and not raw.startswith("'"):
+                    raise Unparseable("here-string operand runs a command substitution")
+                out.append(f" __heredoc{len(data)}__ ")
+                data.append(word)
+                i = j
+                continue
             if c == "<" and nxt == "<":
-                raise Unparseable("heredoc or here-string")
+                delim, dash, quoted, i = _heredoc_start(cmd, i)
+                out.append(f" __heredoc{len(data)}__ ")
+                pending.append((delim, dash, quoted, len(data)))
+                data.append("")
+                continue
             if c == "\n":
                 out.append(" ; ")
+                if pending:
+                    bodies, i = _heredoc_bodies(cmd, i + 1, [(d, s, q) for d, s, q, _ in pending])
+                    for (body, quoted), (_, _, _, idx) in zip(bodies, pending):
+                        data[idx] = body
+                        if not quoted:
+                            subs += _body_substitutions(body)
+                    pending = []
+                    continue
                 i += 1
                 continue
             if c == "#" and (not out or out[-1][-1:] in " \t;&|()"):
@@ -138,7 +257,9 @@ def _prepass(cmd: str) -> Tuple[str, List[str]]:
         i += 1
     if quote:
         raise Unparseable("unbalanced quotes")
-    return "".join(out), subs
+    if pending:
+        raise Unparseable("heredoc without a body")
+    return "".join(out), subs, data
 
 
 def _split_ops(tok: str) -> List[str]:
@@ -152,9 +273,9 @@ def _split_ops(tok: str) -> List[str]:
     return ops
 
 
-def parse(cmd: str) -> Tuple[List[Segment], List[str]]:
-    """Return (segments, command-substitution strings)."""
-    text, subs = _prepass(cmd)
+def parse(cmd: str) -> Parsed:
+    """Split a compound command into segments; see the module docstring."""
+    text, subs, data = _prepass(cmd)
     lex = shlex.shlex(text, posix=True, punctuation_chars="();<>|&")
     lex.whitespace_split = True
     lex.commenters = ""
@@ -175,7 +296,7 @@ def parse(cmd: str) -> Tuple[List[Segment], List[str]]:
 
     def close(pipe: bool) -> None:
         nonlocal cur, pipe_next
-        if cur.argv or cur.redirects:
+        if cur.argv or cur.redirects or cur.stdin_data:
             cur.pipe_from = pipe_next
             segments.append(cur)
             pipe_next = len(segments) - 1 if pipe else None
@@ -187,7 +308,10 @@ def parse(cmd: str) -> Tuple[List[Segment], List[str]]:
 
     while i < len(tokens):
         tok, is_op = tokens[i]
-        if not is_op:
+        m = HEREDOC_RE.match(tok) if not is_op else None
+        if m:
+            cur.stdin_data.append(data[int(m.group(1))])
+        elif not is_op:
             cur.argv.append(tok)
         elif tok in REDIRECTS:
             if i + 1 >= len(tokens) or tokens[i + 1][1]:
@@ -202,7 +326,15 @@ def parse(cmd: str) -> Tuple[List[Segment], List[str]]:
             close(tok in PIPES)
         i += 1
     close(False)
-    return segments, subs
+    return Parsed(segments, subs, text)
+
+
+def assignments(argv: List[str]) -> Optional[dict]:
+    """{VAR: value} when a segment only assigns variables (optionally via export)."""
+    args = argv[1:] if argv[:1] == ["export"] else argv
+    if not args or not all(ASSIGNMENT_RE.match(a) for a in args):
+        return None
+    return dict(a.split("=", 1) for a in args)
 
 
 def effective(argv: List[str]) -> List[str]:

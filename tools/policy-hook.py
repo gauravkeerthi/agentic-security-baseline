@@ -15,7 +15,8 @@ write_deny_extra, inbox_create_only, egress, the ask list, browser origins, caps
 Shell commands are screened segment by segment (_shell.py: ; && || | & ( )
 newlines; redirect targets checked; bash/sh/zsh -c, xargs, eval, $(...) and
 backticks screened recursively). Every segment must pass; the deny names the
-failing one; heredocs, process substitution and bad quoting are unparseable.
+failing one; heredoc bodies are data unless an interpreter consumes them (then
+code); process substitution and bad quoting are unparseable.
 Dangerous tier: dangerous-commands, network-to-shell and bypass-flags patterns,
 network or decoded output piped into an interpreter, environment dumps piped
 or redirected, credential tokens, config writes, exfil hosts, executable
@@ -24,6 +25,9 @@ origin main|master. Scripts run by a segment are allowed when hash-locked,
 else scanned (_inspect.py): clean -> allow ("inspected"), findings -> ask or
 deny; third-party scripts also go to inspect.reviewer_command when set.
 
+Implicit write roots (scratchpads, $TMPDIR, harness memory, ~/.cache) always
+apply; scripts under write roots are self-authored and not inspected. Attended
+deny-list sessions ask, not deny, for credentials outside the core set.
 Unlisted agent names use the `paired` profile only in interactive sessions.
 Every decision is appended to the audit log (input digest, never the input);
 if that fails the call is denied. Any error is a deny.
@@ -47,63 +51,47 @@ import hashlib  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
-from dataclasses import dataclass, field  # noqa: E402
 from typing import Any, Dict, List, Optional  # noqa: E402
 from urllib.parse import urlsplit  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _gates  # noqa: E402
-import _inspect  # noqa: E402
 import _policy  # noqa: E402
-import _shell  # noqa: E402
+from _screening import Decision, ScreeningMixin, _deny, _resolve  # noqa: E402
 from _policy import AgentConfig, Policy, PolicyError, first_hit, load_patterns  # noqa: E402
 
 READ_TOOLS = {"Read", "Glob", "Grep", "LS", "NotebookRead"}
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 PATH_KEYS = ("file_path", "path", "notebook_path")
-CONTROL_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 DEFAULT_POLICY = os.path.join(".", "security", "agent-policy.yaml")
 MAX_STDIN = 4 * 1024 * 1024
-MAX_DEPTH = 4
 EXTRA_PATTERNS = ("network-to-shell", "bypass-flags")
 SCANNER_PATTERNS = ("credential-paths", "config-paths", "injection-phrases", "exfil-domains", "network-to-shell", "hidden-css")
-WRITE_REDIRECTS = {">", ">>", ">|", "<>", "&>", "&>>"}
-SAFE_SINKS = {"/dev/null", "/dev/stdout", "/dev/stderr"}
-# ponytail: shell-semantics word lists live here, not in patterns/; move them if they start to churn.
-WRITERS = {"cp", "mv", "rm", "rmdir", "tee", "touch", "mkdir", "ln", "chmod", "chown", "truncate", "dd", "install",
-           "rsync", "patch", "unzip", "tar", "sed", "perl", "awk"}
-FETCHERS = {"curl", "wget", "fetch", "http", "https", "xh", "aria2c", "nc", "ncat", "socat", "dig", "nslookup", "host", "ssh"}
-DECODERS = {"base64", "xxd", "openssl", "uudecode", "gunzip", "zcat"}
-ENV_DUMPERS = {"env", "printenv", "set", "export", "declare", "typeset", "compgen"}
+# Credential locations that always deny, even with a human present: keys, cloud
+# credentials and harness logins (plus the fleet's own ~/.config dir, derived).
+# ponytail: a constant, not a pattern file; move it if fleets need to tune it.
+CORE_CREDENTIALS = [re.compile(p, re.IGNORECASE) for p in (
+    r"(^|/)\.ssh(/|$)", r"(^|/)\.aws(/|$)", r"(^|/)\.claude/\.credentials\.json$", r"(^|/)\.claude\.json$",
+    r"(^|/)\.codex/auth\.json$", r"(^|/)\.gemini/(oauth_creds|google_accounts|mcp-oauth-tokens)",
+    r"(^|/)\.config/github-copilot(/|$)", r"(^|/)\.copilot(/|$)", r"(^|/)\.openclaw/(credentials|auth|secrets)")]
 
 
-@dataclass
-class Decision:
-    decision: str  # "allow" | "deny" | "ask"
-    reason: str
-    rule: str
-    cap_class: Optional[str] = None
-    detail: str = ""
-    extra: Dict[str, Any] = field(default_factory=dict)  # merged into the audit record
-
-    def hook_json(self) -> Dict[str, Any]:
-        return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": self.decision,
-                                       "permissionDecisionReason": self.reason}}
-
-
-def _deny(reason: str, rule: str, detail: str = "") -> Decision:
-    return Decision("deny", reason, rule, detail=detail)
+def implicit_roots() -> List[str]:
+    """Always-writable roots, both modes: session scratchpads, harness memory and
+    tool-result dirs, ~/.cache and $TMPDIR. Config and credential denies still apply."""
+    home = os.path.realpath(os.path.expanduser("~"))
+    roots = ["/private/tmp/claude-*", "/tmp/claude-*", f"{home}/.claude/projects/*/memory",
+             f"{home}/.claude/projects/*/tool-results", f"{home}/.codex/memory", f"{home}/.gemini/memory", f"{home}/.cache"]
+    if os.environ.get("TMPDIR"):
+        roots.append(os.path.realpath(os.environ["TMPDIR"]))
+    return roots
 
 
 def _words(name: str) -> List[str]:
     return _gates.words(name)
 
 
-def _resolve(value: str, cwd: str) -> str:
-    return os.path.realpath(os.path.join(cwd, os.path.expanduser(value)))
-
-
-class _Checker:
+class _Checker(ScreeningMixin):
     """Evaluation of one call against one agent profile. Side effects only via the caller."""
 
     def __init__(self, pol: Policy, ac: AgentConfig, cwd: str, session: str, unattended: bool) -> None:
@@ -124,6 +112,10 @@ class _Checker:
         self.scanner_dir = cdir if all(os.path.isfile(os.path.join(cdir, f"{n}.txt")) for n in SCANNER_PATTERNS) \
             else _policy.DEFAULT_PATTERNS_DIR
         self.navigated: Optional[str] = None  # origin to record when a navigation is allowed
+        self.roots = ac.write_roots + implicit_roots()
+        home_config = os.path.join(os.path.realpath(os.path.expanduser("~")), ".config")
+        self.fleet_config = {os.path.join(home_config, os.path.basename(pol.fleet_root))} | {
+            os.path.dirname(os.path.realpath(f)) for f in ac.stop_files if f.startswith(home_config + "/")}
 
     # -- paths --------------------------------------------------------------
     def _cred_hit(self, value: str) -> Optional[str]:
@@ -133,8 +125,27 @@ class _Checker:
                 return pat.pattern
         return None
 
-    def _protected_hit(self, value: str) -> Optional[str]:
-        """Credential, config, write_deny_extra or implicitly protected path."""
+    def _cred_verdict(self, value: str, what: str) -> Optional[Decision]:
+        """None, or deny / ask for a credential path. Attended deny-list sessions ask
+        for credentials outside the always-denied set (another repo's .env.local)."""
+        hit = self._cred_hit(value)
+        if not hit:
+            return None
+        real = _resolve(value, self.cwd)
+        core = any(r.search(c) for r in CORE_CREDENTIALS for c in (value, real)) or any(
+            real == d or real.startswith(d + "/") for d in self.fleet_config)
+        if self.deny_list and not self.unattended and not core:
+            return Decision("ask", f"{what} a credential path: {value}; a human must approve", "credential_path", detail=hit)
+        return _deny(f"{what} a credential path: {value}", "credential_path", hit)
+
+    def _exfil(self, host: str) -> Optional[str]:
+        if host in self.ac.exfil_exceptions:
+            return None
+        pat = first_hit(self.pol.patterns["exfil_domains"], host)
+        return pat.pattern if pat else None
+
+    def _protected_hit(self, value: str, cred: bool = True) -> Optional[str]:
+        """Config, write_deny_extra, implicitly protected and (if cred) credential path."""
         real = _resolve(value, self.cwd)
         for p in self.protected:
             if real == p or real.startswith(p.rstrip("/") + "/"):
@@ -142,7 +153,7 @@ class _Checker:
         if any(fnmatch.fnmatchcase(real, g) for g in self.hook_files):
             return f"protected by policy: hook state file {real}"
         for cand in (value, real):
-            for key in ("credential_paths", "config_paths"):
+            for key in ("credential_paths", "config_paths") if cred else ("config_paths",):
                 pat = first_hit(self.pol.patterns[key], cand)
                 if pat:
                     return f"{key}: {pat.pattern}"
@@ -191,9 +202,9 @@ class _Checker:
         if tool == "Glob" and isinstance(tin.get("pattern"), str):
             values += [tin["pattern"], os.path.join(tin.get("path") or self.cwd, tin["pattern"])]
         for value in values:
-            hit = self._cred_hit(value)
-            if hit:
-                return _deny(f"{tool} of a credential path: {value}", "credential_path", hit)
+            verdict = self._cred_verdict(value, f"{tool} of")
+            if verdict:
+                return verdict
         # ponytail: Grep/Glob over a parent of ~/.ssh still searches it; pair with harness
         # Read-deny rules and a sandbox (C-G4). Upgrade: walk-time filter.
         return Decision("allow", f"{tool} allowed (no credential path)", "read")
@@ -204,9 +215,12 @@ class _Checker:
             return _deny(f"{tool} without a usable path argument", "write_path")
         where = "inside write_roots"
         for path in paths:
-            hit = self._protected_hit(path)
+            hit = self._protected_hit(path, cred=False)
             if hit:
                 return _deny(f"{tool} to a protected path: {path}", "protected_path", hit)
+            verdict = self._cred_verdict(path, f"{tool} to")
+            if verdict:
+                return verdict
             real = _resolve(path, self.cwd)
             if self._under(real, self.ac.inbox_create_only):
                 if tool != "Write":
@@ -214,7 +228,7 @@ class _Checker:
                 if os.path.lexists(real):
                     return _deny(f"inbox files are create-only and {path} exists", "inbox_create_only")
                 where = "creates a new file in a create-only inbox"
-            elif not self._under(real, self.ac.write_roots):
+            elif not self._under(real, self.roots):
                 return _deny(f"{tool} outside write_roots: {path}", "write_roots")
         return Decision("allow", f"{tool} {where}", "write_roots", cap_class="writes")
 
@@ -232,9 +246,9 @@ class _Checker:
             parts, host = None, ""
         if not parts or parts.scheme not in ("http", "https") or not host:
             return _deny(f"WebFetch with an unusable URL: {url!r}", "network")
-        pat = first_hit(self.pol.patterns["exfil_domains"], host)
+        pat = self._exfil(host)
         if pat:
-            return _deny(f"WebFetch to an exfil-friendly host: {host}", "exfil_domain", pat.pattern)
+            return _deny(f"WebFetch to an exfil-friendly host: {host}", "exfil_domain", pat)
         if "*" in domains or host in domains:
             return Decision("allow", f"host {host} allowed", "network", cap_class="web_fetches")
         return _deny(f"host {host} is not in network.allowed_domains (exact match)", "network")
@@ -277,202 +291,6 @@ class _Checker:
         return any(words[i:i + len(ew)] == ew for i in range(len(words)))
 
     # -- shell -------------------------------------------------------------------
-    def _screen(self, cmd: str, depth: int) -> Decision:
-        if depth > MAX_DEPTH:
-            return _deny("unparseable: nesting too deep", "unparseable")
-        if CONTROL_RE.search(cmd):
-            return _deny("control characters in command", "control_chars")
-        try:
-            segs, subs = _shell.parse(cmd)
-        except _shell.Unparseable as exc:
-            return _deny(f"unparseable: {exc}", "unparseable")
-        if not segs and not subs:
-            return _deny("empty command", "unparseable")
-        raw = cmd.strip() if len(segs) == 1 and not subs and not segs[0].redirects else None
-
-        def label(i: int) -> str:
-            return f"segment {i + 1} `{segs[i].text[:80]}`: " if len(segs) > 1 else ""
-
-        # Pass 1: the dangerous tier, every segment, so the most useful reason wins.
-        infos: List[Dict[str, Any]] = []
-        for i, seg in enumerate(segs):
-            d, info = self._danger(seg, segs, depth)
-            if d is not None:
-                return _deny(label(i) + d.reason, d.rule, d.detail)
-            infos.append(info)
-        results: List[Decision] = []
-        for sub in subs:
-            d = self._screen(sub, depth + 1)
-            if d.decision == "deny":
-                return _deny(f"command substitution `{sub[:60]}`: {d.reason}", d.rule, d.detail)
-            results.append(d)
-        for key, pats in (("dangerous_commands", self.pol.patterns["dangerous_commands"]),
-                          ("network-to-shell", self.extra["network-to-shell"]), ("bypass-flags", self.extra["bypass-flags"])):
-            pat = first_hit(pats, cmd)  # backstop for patterns that span segments
-            if pat:
-                return _deny(f"whole command matches {key}", "dangerous_command", pat.pattern)
-        # Pass 2: ask list, mode (exact allow list or deny-list), script inspection.
-        for i, seg in enumerate(segs):
-            d = self._mode(seg, infos[i], raw)
-            if d.decision == "deny":
-                return _deny(label(i) + d.reason, d.rule, d.detail)
-            results.append(d)
-        pushes = "pushes" if any(r.cap_class == "pushes" for r in results) else None
-        asks = [r for r in results if r.decision == "ask"]
-        if asks:
-            return Decision("ask", asks[0].reason, asks[0].rule, detail=asks[0].detail)
-        notes = [r.reason for r in results if r.reason]
-        return Decision("allow", "; ".join(notes) or "allowed", results[-1].rule if len(segs) == 1 else "segments",
-                        cap_class=pushes, detail=" | ".join(r.detail for r in results if r.detail))
-
-    def _danger(self, seg: _shell.Segment, segs: List[_shell.Segment], depth: int):
-        """Dangerous-tier checks for one segment: (deny or None, info for pass 2)."""
-        eff = _shell.effective(seg.argv)
-        name = os.path.basename(eff[0]) if eff else ""
-        info: Dict[str, Any] = {"eff": eff, "name": name, "notes": [], "inner": []}
-        if eff and ("$" in eff[0] or "`" in eff[0] or _shell.SUBST in eff[0]):
-            return _deny(f"unparseable: command name built at run time ({eff[0][:40]}) cannot be screened", "unparseable"), info
-        for key, pats in (("dangerous_commands", self.pol.patterns["dangerous_commands"]),
-                          ("network-to-shell", self.extra["network-to-shell"]), ("bypass-flags", self.extra["bypass-flags"])):
-            pat = first_hit(pats, seg.regex_text)
-            if pat:
-                return _deny(f"matches {key}", "dangerous_command", pat.pattern), info
-        for tok in seg.argv:
-            for cand in [tok] + ([tok.split("=", 1)[1]] if tok.startswith("-") and "=" in tok else []):
-                hit = self._cred_hit(cand)
-                if hit:
-                    return _deny(f"names a credential path: {cand}", "credential_path", hit), info
-        writes = [t for op, t in seg.redirects if op in WRITE_REDIRECTS and t not in SAFE_SINKS]
-        modifying = name in WRITERS and (name not in ("sed", "perl", "awk") or any(a.startswith("-i") for a in eff[1:]))
-        for target in writes + (eff[1:] if modifying else []):
-            hit = self._protected_hit(target)
-            if hit:
-                return _deny(f"writes a protected path: {target}", "protected_path", hit), info
-        try:
-            inners = _shell.inner_commands(eff)
-        except _shell.Unparseable as exc:
-            return _deny(f"unparseable: {exc}", "unparseable"), info
-        for inner in inners:
-            d = self._screen(inner, depth + 1)
-            if d.decision == "deny":
-                return _deny(f"inner command `{inner[:60]}`: {d.reason}", d.rule, d.detail), info
-            info["inner"].append(d)
-        reason = self._pipeline(seg, segs, eff, name, writes)
-        if reason:
-            return _deny(reason, "pipeline"), info
-        if self.deny_list and name == "git":
-            reason = self._git_rules(eff)
-            if reason:
-                return _deny(reason, "git"), info
-        for host in _inspect.url_hosts(seg.argv):
-            if first_hit(self.pol.patterns["exfil_domains"], host):
-                return _deny(f"URL host {host} is an exfil-friendly service", "exfil_domain"), info
-        out = _inspect.download_output(eff) if name in ("curl", "wget") else None
-        if out:
-            if self.ac.inspect_downloads and _inspect.executable_download(out):
-                return _deny(f"download of an executable file type: {out}", "download"), info
-            hit = self._protected_hit(out)
-            if hit:
-                return _deny(f"download writes a protected path: {out}", "protected_path", hit), info
-            writes.append(out)
-            info["notes"].append(f"download to {out}")
-        info["writes"] = writes
-        return None, info
-
-    def _mode(self, seg: _shell.Segment, info: Dict[str, Any], raw: Optional[str]) -> Decision:
-        """Ask list, then the agent's mode, then script inspection."""
-        ac, eff, name, notes = self.ac, info["eff"], info["name"], list(info["notes"])
-        pushes = "pushes" if name == "git" and "push" in eff[1:] else None
-        for entry in ac.ask:
-            if self._ask_hit(eff or seg.argv, entry):
-                return Decision("ask", f"'{entry}' always routes to a human", "ask", cap_class=pushes)
-        rule = "deny_list"
-        if not self.deny_list:
-            wrapper_ok = bool(info["inner"]) and name in _shell.SHELLS | {"eval"} and all(
-                r.decision == "allow" for r in info["inner"])
-            cands = [seg.text] + ([raw] if raw else [])
-            match = next((p for p in ac.shell_allow for c in cands if p.fullmatch(c)), None)
-            if not wrapper_ok and not match:
-                return _deny("no shell.allow rule matches exactly", "shell_allow")
-            for target in info["writes"]:
-                if not self._under(_resolve(target, self.cwd), ac.write_roots):
-                    return _deny(f"writes outside write_roots: {target}", "write_roots")
-            rule = "shell_allow"
-        target = _inspect.script_target(eff, [self.cwd, self.pol.fleet_root, os.getcwd()])
-        if target and ac.inspect_scripts and name != "eval":
-            d = self._inspect_script(target, pushes)
-            if d.decision != "allow":
-                return d
-            notes.append(d.reason)
-        notes = notes or ["allowed (deny-list mode)" if self.deny_list else "matches shell.allow"]
-        return Decision("allow", "; ".join(notes), rule, cap_class=pushes)
-
-    def _pipeline(self, seg: _shell.Segment, segs: List[_shell.Segment], eff: List[str], name: str,
-                  writes: List[str]) -> Optional[str]:
-        is_dump = name in ENV_DUMPERS and (name != "env" or len(eff) == 1) and (name != "export" or "-p" in eff)
-        if is_dump and writes:
-            return f"environment dump redirected to {writes[0]}"
-        if seg.pipe_from is None:
-            return None
-        receiver = name
-        if name == "xargs":
-            inner = _shell.inner_commands(eff)
-            receiver = os.path.basename(inner[0].split()[0]) if inner and inner[0].split() else ""
-        j: Optional[int] = seg.pipe_from
-        while j is not None:
-            up = _shell.effective(segs[j].argv)
-            up_name = os.path.basename(up[0]) if up else ""
-            if _inspect.INTERPRETER_RE.match(receiver) and (up_name in FETCHERS or up_name in DECODERS):
-                return f"pipes the output of `{segs[j].text[:60]}` into an interpreter ({receiver})"
-            if up_name in ENV_DUMPERS and (up_name != "env" or len(up) == 1):
-                return f"receives an environment dump from `{segs[j].text[:60]}`"
-            j = segs[j].pipe_from
-        return None
-
-    @staticmethod
-    def _git_rules(eff: List[str]) -> Optional[str]:
-        args, i = eff[1:], 0
-        while i < len(args) and args[i].startswith("-"):
-            i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree") else 1
-        sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
-        if sub == "remote" and rest[:1] and rest[0] in ("add", "set-url", "rename"):
-            return f"git remote {rest[0]} (new git remotes are in the dangerous tier)"
-        if sub == "push":
-            targets = [a for a in rest if not a.startswith("-")]
-            if targets not in (["origin", "main"], ["origin", "master"]):
-                return "git push to anything but origin main|master"
-        return None
-
-    @staticmethod
-    def _ask_hit(tokens: List[str], entry: str) -> bool:
-        words = entry.split()
-        names = [os.path.basename(t) for t in tokens]
-        if len(words) == 1:
-            return words[0] in names
-        for i, n in enumerate(names):
-            if n == words[0]:
-                rest = iter(names[i + 1:])
-                if all(any(w == x for x in rest) for w in words[1:]):
-                    return True
-        return False
-
-    def _inspect_script(self, path: str, pushes: Optional[str]) -> Decision:
-        if not os.path.isfile(path):
-            return _deny(f"script {path} not found; cannot inspect", "inspect")
-        root = self.pol.fleet_root
-        if _inspect.locked(root, path):
-            return Decision("allow", f"locked: {path}", "inspect", cap_class=pushes)
-        findings = _inspect.scan_findings(path, self.scanner_dir)
-        if findings:
-            listing = "; ".join(f"{f['rule']} line {f['line']}: {str(f['excerpt'])[:60]}" for f in findings[:3])
-            return Decision("ask", f"inspection of {path} found {len(findings)} high finding(s): {listing}", "inspect")
-        if self.ac.reviewer_command and not path.startswith(root.rstrip("/") + "/"):
-            ok, msg = _inspect.run_reviewer(self.ac.reviewer_command, path)
-            if not ok:
-                return _deny(f"reviewer rejected {path}: {msg}", "inspect")
-        return Decision("allow", f"inspected: {path}", "inspect", cap_class=pushes)
-
-
 # ------------------------------------------------------------- side effects
 
 

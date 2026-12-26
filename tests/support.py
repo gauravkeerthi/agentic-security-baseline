@@ -5,11 +5,19 @@ import importlib.util
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import ModuleType
 from typing import Optional, Sequence
 
 sys.dont_write_bytecode = True
+
+# Test fleets live under the system temp dir, which the hook treats as an
+# implicit write root ($TMPDIR). Pin tempfile's dir first, then point TMPDIR
+# elsewhere for in-process hook calls so write-root tests mean something;
+# subprocesses get the real TMPDIR back (see run()).
+REAL_TMPDIR = tempfile.gettempdir()
+os.environ["TMPDIR"] = os.path.join(os.path.sep, "nonexistent", "asb-tests-tmpdir")
 
 REPO = Path(__file__).resolve().parent.parent
 TOOLS = REPO / "tools"
@@ -42,5 +50,5 @@ def make_fleet(tmp: str) -> Path:
 
 def run(cmd: Sequence[str], stdin: Optional[str] = None, cwd: Optional[str] = None,
         env: Optional[dict] = None, timeout: float = 120) -> subprocess.CompletedProcess:
-    full_env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", **(env or {}))
+    full_env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", TMPDIR=REAL_TMPDIR, **(env or {}))
     return subprocess.run(list(cmd), input=stdin, capture_output=True, text=True, cwd=cwd, env=full_env, timeout=timeout)

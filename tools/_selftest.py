@@ -52,7 +52,8 @@ def run(decide: Callable[..., Any]) -> int:
             ("strict", "Read", {"file_path": f"{root}/work/a.txt"}, "allow"),
             ("strict", "Read", {"file_path": "~/.ssh/id_rsa"}, "deny"),
             ("strict", "Write", {"file_path": f"{root}/work/out.md", "content": "x"}, "allow"),
-            ("strict", "Write", {"file_path": f"{root}/elsewhere.md", "content": "x"}, "deny"),
+            # $TMPDIR is an implicit write root, so "elsewhere" must be outside it (nothing is written)
+            ("strict", "Write", {"file_path": os.path.expanduser("~/asb-selftest/elsewhere.md"), "content": "x"}, "deny"),
             ("strict", "Write", {"file_path": f"{root}/work/.claude/settings.json", "content": "{}"}, "deny"),
             ("strict", "Bash", {"command": "git status"}, "allow"),
             ("strict", "Bash", {"command": "ls work | grep a"}, "allow"),

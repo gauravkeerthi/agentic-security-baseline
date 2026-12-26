@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """lockfile.py: content-hash lockfile for extensions and MCP configs (C-D2).
 
-  lockfile.py generate [--root DIR] [--lock PATH] [--mcp-config PATH] [--allow-unpinned] [PATH...]
+  lockfile.py generate [--root DIR] [--lock PATH] [--mcp-config PATH] [--allow-unpinned] [--exclude GLOB]... [PATH...]
   lockfile.py verify   [--root DIR] [--lock PATH] [--mcp-config PATH] [--allow-unpinned]
   lockfile.py check-pins [--root DIR] --mcp-config PATH
 
-generate walks PATHs (default: the common extension locations that exist) and
+generate walks PATHs (default: the common extension locations that exist,
+skipping any directory named "private" under a skills dir: per-user
+extensions are usually left unlocked, shared ones locked) minus --exclude
+globs (matched against paths relative to --root), and
 writes security/extensions.lock.json: per-file sha256 and size, an aggregate
 hash per top-level extension (each child of a directory path, or the file
 itself), generated_at and tool_version. Symlinks are recorded, never followed.
@@ -29,6 +32,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse  # noqa: E402
+import fnmatch  # noqa: E402
 import datetime as _dt  # noqa: E402
 import hashlib  # noqa: E402
 import json  # noqa: E402
@@ -62,8 +66,17 @@ def _record(full: str) -> Dict[str, Any]:
     return {"sha256": digest, "size": size}
 
 
-def _walk_tree(root: str, rel: str, files: Dict[str, Any]) -> List[str]:
+def _excluded(rel: str, excludes: List[str], skip_private: bool) -> bool:
+    parts = rel.split(os.sep)
+    if skip_private and "skills" in parts and "private" in parts[parts.index("skills") + 1:]:
+        return True
+    return any(fnmatch.fnmatch(rel, g) for g in excludes)
+
+
+def _walk_tree(root: str, rel: str, files: Dict[str, Any], excludes: List[str] = (), skip_private: bool = False) -> List[str]:
     """Record every file under root/rel; return the relative paths recorded."""
+    if _excluded(rel, list(excludes), skip_private):
+        return []
     full = os.path.join(root, rel)
     if os.path.islink(full) or os.path.isfile(full):
         files[rel] = _record(full)
@@ -72,7 +85,7 @@ def _walk_tree(root: str, rel: str, files: Dict[str, Any]) -> List[str]:
     if os.path.isdir(full):
         for name in sorted(os.listdir(full)):
             if name not in SKIP_NAMES:
-                out += _walk_tree(root, os.path.join(rel, name), files)
+                out += _walk_tree(root, os.path.join(rel, name), files, excludes, skip_private)
     return out
 
 
@@ -84,7 +97,8 @@ def _aggregate(paths: List[str], files: Dict[str, Any]) -> str:
     return h.hexdigest()
 
 
-def collect(root: str, rels: List[str]) -> Tuple[Dict[str, Any], Dict[str, str]]:
+def collect(root: str, rels: List[str], excludes: List[str] = (), skip_private: bool = False
+            ) -> Tuple[Dict[str, Any], Dict[str, str]]:
     files: Dict[str, Any] = {}
     extensions: Dict[str, str] = {}
     for rel in rels:
@@ -93,11 +107,11 @@ def collect(root: str, rels: List[str]) -> Tuple[Dict[str, Any], Dict[str, str]]
             for name in sorted(os.listdir(full)):
                 if name not in SKIP_NAMES:
                     key = os.path.join(rel, name)
-                    recorded = _walk_tree(root, key, files)
+                    recorded = _walk_tree(root, key, files, excludes, skip_private)
                     if recorded:
                         extensions[key] = _aggregate(recorded, files)
-        elif os.path.lexists(full):
-            extensions[rel] = _aggregate(_walk_tree(root, rel, files), files)
+        elif os.path.lexists(full) and not _excluded(rel, list(excludes), skip_private):
+            extensions[rel] = _aggregate(_walk_tree(root, rel, files, excludes, skip_private), files)
     return files, extensions
 
 
@@ -205,6 +219,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--lock", help=f"lockfile path (default: <root>/{DEFAULT_LOCK})")
     ap.add_argument("--mcp-config", help="MCP config JSON to record and pin-check (default: <root>/.mcp.json if present)")
     ap.add_argument("--allow-unpinned", action="store_true", help="report unpinned MCP entries without failing")
+    ap.add_argument("--exclude", action="append", default=[], metavar="GLOB",
+                    help="generate only: skip paths matching GLOB (relative to --root; repeatable)")
     args = ap.parse_args(argv)
     root = os.path.realpath(os.path.expanduser(args.root))
     if not os.path.isdir(root):
@@ -227,12 +243,14 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 1 if failed else 0
         if args.action == "generate":
             rels = [_rel(root, p) for p in args.paths] or DEFAULT_PATHS
-            files, extensions = collect(root, rels)
+            skip_private = not args.paths
+            files, extensions = collect(root, rels, args.exclude, skip_private)
             servers, findings = mcp_section(mcp_path)
             _write_json(lock_path, {
                 "tool_version": TOOL_VERSION,
                 "generated_at": _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat(),
-                "paths": rels, "files": files, "extensions": extensions,
+                "paths": rels, "exclude": args.exclude, "skip_private_skills": skip_private,
+                "files": files, "extensions": extensions,
                 "mcp_config": mcp_rel, "mcp_servers": servers,
             })
             print(f"wrote {lock_path}: {len(files)} file(s), {len(extensions)} extension(s), {len(servers)} MCP server(s)")
@@ -245,7 +263,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return 1
         with open(lock_path, encoding="utf-8") as fh:
             lock = json.load(fh)
-        files, _ = collect(root, lock.get("paths") or DEFAULT_PATHS)
+        files, _ = collect(root, lock.get("paths") or DEFAULT_PATHS, lock.get("exclude") or [],
+                           bool(lock.get("skip_private_skills")))
         old = lock.get("files") or {}
         diffs = [f"added:    {p}" for p in sorted(set(files) - set(old))]
         diffs += [f"removed:  {p}" for p in sorted(set(old) - set(files))]

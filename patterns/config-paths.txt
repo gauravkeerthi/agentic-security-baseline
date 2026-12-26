@@ -38,12 +38,12 @@
 # --- other harnesses ----------------------------------------------------------
 #glob: **/.codex/**
 #glob: ~/.codex/**
-(^|/)\.codex(/|$)
+(^|/)\.codex(/(?!memory/)|$)
 #glob: **/AGENTS.md
 (^|/)AGENTS(\.override)?\.md$
 #glob: **/.gemini/**
 #glob: ~/.gemini/**
-(^|/)\.gemini(/|$)
+(^|/)\.gemini(/(?!memory/)|$)
 (^|/)GEMINI\.md$
 #glob: **/.cursor/**
 (^|/)\.cursor(/|$)

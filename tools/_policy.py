@@ -46,7 +46,7 @@ _PROFILE_KEYS = {"mode", "tools_allow", "tools_deny", "write_roots", "write_deny
 _AGENT_KEYS = _PROFILE_KEYS | set(LEGS) | {"description", "human_gate_for_actions", "approval_dir"}
 _SUB_KEYS = {
     "shell": {"allow", "block_metacharacters"},  # block_metacharacters: deprecated no-op (segment screening)
-    "network": {"allowed_domains"},
+    "network": {"allowed_domains", "exfil_exceptions"},
     "mcp": {"allow", "deny"},
     "caps": set(CAP_CLASSES),
     "inspect": {"scripts", "downloads", "reviewer_command"},
@@ -214,6 +214,7 @@ class AgentConfig:
     write_deny_extra: List[Pattern[str]]
     shell_allow: List[Pattern[str]]  # use with fullmatch (implicitly anchored ^...$)
     allowed_domains: List[str]
+    exfil_exceptions: List[str]
     mcp_allow: Dict[str, List[str]]
     mcp_deny: Dict[str, List[str]]
     ask: List[str]
@@ -243,6 +244,7 @@ class AgentConfig:
             "tools_allow": self.tools_allow, "tools_deny": self.tools_deny,
             "write_roots": self.write_roots, "write_deny_extra": [p.pattern for p in self.write_deny_extra],
             "shell_allow": [p.pattern for p in self.shell_allow], "allowed_domains": self.allowed_domains,
+            "exfil_exceptions": self.exfil_exceptions,
             "mcp_allow": self.mcp_allow, "mcp_deny": self.mcp_deny, "ask": self.ask, "caps": self.caps,
             "stop_files": self.stop_files, "audit_log": self.audit_log, "audit_dir": self.audit_dir,
             "mode": self.mode, "inspect": {"scripts": self.inspect_scripts, "downloads": self.inspect_downloads,
@@ -409,6 +411,8 @@ class Policy:
             tools_deny=_str_list(cfg.get("tools_deny"), f"{where}.tools_deny"),
             write_roots=_roots("write_roots"), write_deny_extra=deny_extra, shell_allow=shell_allow,
             allowed_domains=domains, mcp_allow=mcp_allow, mcp_deny=mcp_deny,
+            exfil_exceptions=[d.lower().rstrip(".") for d in _str_list(network.get("exfil_exceptions"),
+                                                                        f"{where}.network.exfil_exceptions")],
             ask=_str_list(cfg.get("ask"), f"{where}.ask"), caps=caps,
             stop_files=[expand(p, name, self.fleet_root) for p in [self.raw["stop_file"]] + self.stop_files_extra],
             audit_log=audit_log, audit_dir=os.path.dirname(audit_log), mode=mode,

@@ -132,6 +132,8 @@ def build(policy_path: str, agent: str) -> List[Dict]:
                 rules.append(rule(f"{server}__{t}", "ask_user", 850, note="ask list"))
     for p in pol.patterns["dangerous_commands"]:
         rules.append(rule("run_shell_command", "deny", 800, CMD_KEY + "[^\"]*?" + anchors_to_json(p.pattern), "dangerous_commands"))
+    for host in ac.exfil_exceptions:
+        rules.append(rule("web_fetch", "allow", 760, rf"https?://{re.escape(host)}(?=[/:?\"\s]|$)", "exfil exception"))
     for p in pol.patterns["exfil_domains"]:
         host_rx = anchors_to_json(p.pattern).replace('(?<=")', "").replace('(?=")', "")
         rules.append(rule("web_fetch", "deny", 750, rf"https?://(?:[^/\"\s]*\.)?{host_rx}(?=[/:?\"\s]|$)", "exfil domain"))

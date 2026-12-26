@@ -117,7 +117,7 @@ def policy_domains(policy: str) -> Result:
                 continue
             if "*" in d:
                 bad.append(f"{name}: wildcard {d}")
-            elif first_hit(pol.patterns["exfil_domains"], d):
+            elif d not in pol.agent(name).exfil_exceptions and first_hit(pol.patterns["exfil_domains"], d):
                 bad.append(f"{name}: exfil-friendly {d}")
     return ("FAIL", "; ".join(bad)) if bad else ("PASS", "no exfil-friendly or partial-wildcard domains in any allow list")
 

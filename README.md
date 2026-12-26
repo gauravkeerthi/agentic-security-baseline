@@ -60,9 +60,11 @@ Then:
 ```bash
 cd ~/your-fleet
 $EDITOR security/agent-policy.yaml          # profiles, write roots, tools, egress, caps
-python3 security/tools/lockfile.py generate # pin every extension and MCP server
+python3 security/tools/lockfile.py generate # pin every shared extension and MCP server
 security/audit.sh                           # Tier 0 and Tier 1 automated checks
 ```
+
+Private or per-user extensions (any `private/` directory under a skills dir, plus anything you pass with `--exclude GLOB`) are typically left unlocked; shared extensions that every agent loads are locked.
 
 Requirements: bash, Python 3.9 or later with the standard library only (PyYAML is used if present, otherwise a bundled subset parser handles the policy file), `shasum` or `sha256sum`. No network access is needed by any tool in this repo. Stdlib-only is a soft rule: if a dependency is ever added, it is pinned, hashed and scanned.
 
@@ -88,7 +90,7 @@ tools/
   mcp-defs-hash.py      hash an MCP server's tool definitions; verify to detect rug pulls
   strip-links.py        remove images and unknown-host links from text before posting it externally
   fim-check.sh          integrity manifest over agent-config paths for every user on the host
-  _*.py                 private helpers: _policy _miniyaml _shell _inspect _gates _selftest _content _audit_checks
+  _*.py                 private helpers: _policy _miniyaml _shell _screening _inspect _gates _selftest _content _audit_checks
 adapters/
   claude-code/    settings fragments, hook wiring, sandbox config, generator from the policy file
   openai-codex/   config.toml and requirements.toml fragments, hook wrapper

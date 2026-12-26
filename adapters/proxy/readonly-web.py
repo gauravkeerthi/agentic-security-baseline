@@ -7,7 +7,8 @@ Per request, for the agent named in AGENT_NAME:
   - hosts in the agent's network.allowed_domains (exact) get full access;
     "*" is NOT treated as "full access everywhere": it lists no host, so every
     host is read-only (that is the point for open-web agents)
-  - exfil-friendly hosts (patterns/exfil-domains.txt) are blocked entirely
+  - exfil-friendly hosts (patterns/exfil-domains.txt) are blocked entirely,
+    except hosts in the agent's network.exfil_exceptions
   - every other host: GET and HEAD only, URL at most 2048 characters, no
     request body, no multipart/form-data
   - every request is logged as one JSON line (PROXY_LOG, default
@@ -33,10 +34,10 @@ READ_METHODS = {"GET", "HEAD"}
 
 
 def decide_request(method: str, host: str, url: str, content_type: str, body_len: int,
-                   allowed: set, exfil_patterns: list) -> Tuple[bool, str]:
+                   allowed: set, exfil_patterns: list, exfil_exceptions: frozenset = frozenset()) -> Tuple[bool, str]:
     """(allowed, reason) for one request. Pure function."""
     host = (host or "").rstrip(".").lower()
-    if first_hit(exfil_patterns, host):
+    if host not in exfil_exceptions and first_hit(exfil_patterns, host):
         return False, f"exfil-friendly host {host}"
     if host in allowed:
         return True, "allow-listed host"
@@ -62,6 +63,7 @@ class ReadonlyWeb:
         self.agent = agent
         self.allowed = {d for d in ac.allowed_domains if d != "*"}
         self.exfil = pol.patterns["exfil_domains"]
+        self.exfil_exceptions = frozenset(ac.exfil_exceptions)
         self.log_path = os.environ.get("PROXY_LOG") or os.path.join(ac.audit_dir, f"proxy-{agent}.jsonl")
         self.seen_dir = os.path.dirname(self.log_path)
         self._seen_day, self._seen = "", set()
@@ -86,7 +88,7 @@ class ReadonlyWeb:
         req = flow.request
         body_len = len(req.raw_content or b"")
         ok, reason = decide_request(req.method, req.pretty_host, req.pretty_url, req.headers.get("content-type", ""),
-                                    body_len, self.allowed, self.exfil)
+                                    body_len, self.allowed, self.exfil, self.exfil_exceptions)
         if self._new_domain(req.pretty_host.lower()):
             print(f"NEW DOMAIN {req.pretty_host} (agent {self.agent})", flush=True)
         rec = {"ts": _dt.datetime.now(_dt.timezone.utc).isoformat(), "agent": self.agent, "method": req.method,

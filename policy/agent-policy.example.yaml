@@ -67,7 +67,13 @@ defaults:
   tools_allow: [Read, Glob, Grep, Skill, TodoWrite, ToolSearch]
   # Tools that are never allowed for unattended agents regardless of profile.
   tools_deny: []
-  # Where file writes may land. Everything else is denied.
+  # Where file writes may land. Everything else is denied, except these implicit
+  # roots that are always writable in both modes with no entry needed: session
+  # scratchpads (/private/tmp/claude-*, /tmp/claude-*), $TMPDIR, harness memory
+  # and tool-result dirs (~/.claude/projects/*/memory, ~/.claude/projects/*/tool-results,
+  # ~/.codex/memory, ~/.gemini/memory) and ~/.cache. Config-path and
+  # credential-path denies still apply inside them. Scripts under write roots
+  # (implicit or listed) are self-authored and are not inspected before running.
   write_roots: []
   # Paths that may never be written even inside write_roots (defaults to the
   # config_paths pattern file; list extras here).
@@ -86,6 +92,9 @@ defaults:
     # Hostnames this agent may reach. Mirrored into the harness sandbox by the
     # adapter. Empty means no egress. Use exact hosts; wildcards are holes.
     allowed_domains: []
+    # Hosts exempted from the exfil-domains list for this agent (exact hosts),
+    # e.g. a webhook endpoint you own on a listed service.
+    exfil_exceptions: []
   mcp:
     # server name -> list of tool names. Unknown servers and tools are denied.
     allow: {}

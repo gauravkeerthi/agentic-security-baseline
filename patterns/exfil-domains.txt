@@ -1,8 +1,15 @@
 # Exfiltration-friendly domains: request bins, paste sites, file drops,
-# tunnels, chat webhooks, and platforms where anyone can register a
-# subdomain. No agent allow list should contain these (audit.sh C-C1), the
-# hook denies WebFetch to them even for a "*" researcher, and the scanner
-# raises any reference to them to high severity.
+# tunnels, webhook catchers and chat webhooks, plus a few free hosts where
+# anyone can register a subdomain. No agent allow list should contain these
+# (audit.sh C-C1), the hook denies WebFetch and shell URLs to them even for a
+# "*" agent, and the scanner raises any reference to them to high severity.
+#
+# The split: services whose main use is receiving or relaying data are listed
+# here. General hosting providers that fleets legitimately deploy to
+# (*.pages.dev, *.vercel.app, *.netlify.app, *.github.io, *.fly.dev,
+# *.herokuapp.com) are deliberately NOT listed; add them back if you never
+# deploy there. To allow a listed host for one agent, use the policy key
+# network.exfil_exceptions instead of editing this file.
 #
 # Format: one Python regex per line, searched case-insensitively against the
 # bare hostname (lowercase, no port, no trailing dot). Anchor with
@@ -93,16 +100,10 @@
 
 # --- free hosting under shared parent domains (others can register) --------------------
 (^|\.)workers\.dev$
-(^|\.)pages\.dev$
-(^|\.)vercel\.app$
-(^|\.)netlify\.app$
-(^|\.)herokuapp\.com$
 (^|\.)glitch\.me$
 (^|\.)repl\.co$
 (^|\.)replit\.dev$
 (^|\.)onrender\.com$
-(^|\.)fly\.dev$
-(^|\.)github\.io$
 (^|\.)gitlab\.io$
 (^|\.)firebaseapp\.com$
 (^|\.)web\.app$

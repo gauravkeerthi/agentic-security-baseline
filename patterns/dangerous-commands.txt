@@ -39,8 +39,9 @@
 \b(ba|z|da|k)?sh\s+-c\s+["']?\$\(\s*(curl|wget)
 \beval\b
 \bexec\s+[0-9]*[<>]
-# inline code for interpreters the hook cannot parse (bash/sh/zsh -c strings are screened recursively instead)
-\b(python[0-9.]*|perl|ruby|node|deno|bun|php|lua|osascript|pwsh)\s+(-[a-zA-Z]*[ceE]\b|--eval|--command)
+# inline code (python -c, node -e, ...) only when it reaches for the network, a shell, decoding or dynamic
+# code; plain `python3 -c "print(1)"` passes. bash/sh/zsh -c strings are screened recursively instead.
+\b(python[0-9.]*|perl|ruby|node|deno|bun|php|lua|pwsh)\s+(-[a-zA-Z]*[ceE]\b|--eval|--command)\b.*(urllib|requests|socket|http\.client|subprocess|os\.system|popen|exec\s*\(|eval\s*\(|base64|compile\s*\(|ctypes|fetch\s*\(|child_process|\bnet\.|XMLHttpRequest|require\(\s*['"]https?|__import__|import\s+os\b.*\bsystem)
 \b(iwr|invoke-webrequest|irm|invoke-restmethod)\b.*\|\s*iex\b
 
 # --- encoded payloads and DNS channels ----------------------------------------------
@@ -90,7 +91,8 @@
 # --- git: force, remotes, config, hooks -------------------------------------------------------
 \bgit\b.*\bpush\b.*(\s--force(-with-lease)?\b|\s-[a-zA-Z]*f\b|\s\+[\w./-]+|--mirror\b|--delete\b|\s:[\w./-]+)
 \bgit\b.*\bremote\s+set-url\b
-\bgit\s+(-C\s+\S+\s+)?config\b(?!\s+(--get|--get-all|--list|-l|--get-regexp)\b)
+# git config: set/unset/edit only; reads (git config user.email, --get, --list) pass
+\bgit\s+(-C\s+\S+\s+)?config\s+((--global|--system|--local|--worktree|--file\s+\S+|-f\s+\S+)\s+)*((--unset(-all)?|--add|--replace-all|--rename-section|--remove-section|-e|--edit)\b|(?!-)[\w.-]+\s+(?!-)\S)
 \bgit\s+(-C\s+\S+\s+)?-c\s
 \bgit\b.*\b(core\.hooksPath|core\.sshCommand|core\.fsmonitor|core\.pager|core\.editor|credential\.helper)\b
 \bgit\b.*\bfilter-(branch|repo)\b

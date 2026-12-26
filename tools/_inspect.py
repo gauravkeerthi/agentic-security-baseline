@@ -23,7 +23,8 @@ INTERPRETER_RE = re.compile(r"^(bash|sh|zsh|dash|ksh|python[0-9.]*|node|perl|rub
 SCRIPT_RUNNER_RE = re.compile(r"^(bash|sh|zsh|dash|ksh|python[0-9.]*|node|perl|ruby)$")
 # Executables from system locations are binaries, not scripts to inspect.
 SYSTEM_PREFIXES = ("/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/local/bin/", "/opt/homebrew/bin/", "/System/")
-EXEC_DOWNLOAD_EXTS = {".exe", ".dmg", ".pkg", ".app", ".bin", ".command", ".scpt", ".msi"}
+# .bin is not here: model weights and firmware images. .sh from an exfil host is denied by the host check.
+EXEC_DOWNLOAD_EXTS = {".exe", ".dmg", ".pkg", ".app", ".command", ".scpt", ".msi"}
 URL_RE = re.compile(r"https?://[^\s\"'<>|;&)]+", re.I)
 _SCANNER = None
 
