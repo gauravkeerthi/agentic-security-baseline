@@ -27,7 +27,7 @@ patterns:
 defaults:
   mode: allow-list
   tools_allow: [Read, Glob, Grep]
-  write_deny_extra: ['(^|/)agents/[^/]+/soul\\.md$']
+  write_deny_extra: ['(^|/)agents/[^/]+/soul\\.md$', '^platform/']
   inspect: {{scripts: true, downloads: true, reviewer_command: "{reviewer}"}}
   browser:
     origins_file: security/browser-origins-{{agent}}.txt
@@ -363,6 +363,14 @@ class AudienceAndKeysTests(ModeTestBase):
         self.policy.write_text(bad)
         with self.assertRaises(PolicyError):
             load_policy(str(self.policy))
+
+    def test_fleet_relative_anchoring(self):
+        self.want("deny", "loose", "Edit", {"file_path": str(self.root / "platform/x.md")})
+        self.want("allow", "loose", "Edit", {"file_path": str(self.root / "agents/loose/workspace/platform/x.md")})
+        self.bash("deny", "loose", "echo x > platform/y.md")
+        self.bash("allow", "loose", "echo x > platform/y.md", cwd=str(self.root / "agents/loose"))
+        self.want("deny", "loose", "Read", {"file_path": "~/.ssh/id_rsa"})
+        self.want("deny", "strict", "Write", {"file_path": str(self.root / "agents/strict/.ssh/authorized_keys")})
 
     def test_deprecated_block_metacharacters_is_a_no_op(self):
         self.assertEqual(load_policy(str(self.policy)).agent("loose").mode, "deny-list")

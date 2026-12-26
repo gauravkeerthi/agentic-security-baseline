@@ -8,8 +8,11 @@
 # agent-policy.yaml, only this example.
 #
 # Paths are relative to fleet_root unless absolute. "~" expands to the home
-# directory of the user running the agent. Patterns are POSIX regular
-# expressions matched against the full normalised path or the full command.
+# directory of the user running the agent. Path patterns (pattern files,
+# write_deny_extra) are searched against the absolute path and, for paths
+# inside the fleet, the fleet-relative path without a leading slash, so "^"
+# anchors to the fleet root: '^platform/' means <fleet>/platform/ only, while
+# '(^|/)platform/' matches a platform/ directory anywhere.
 
 version: 1
 # Optional. The hook infers the fleet root from where this file lives (the

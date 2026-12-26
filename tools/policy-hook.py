@@ -118,8 +118,15 @@ class _Checker(ScreeningMixin):
             os.path.dirname(os.path.realpath(f)) for f in ac.stop_files if f.startswith(home_config + "/")}
 
     # -- paths --------------------------------------------------------------
+    def _path_forms(self, value: str) -> List[str]:
+        """The absolute path and, inside the fleet, the fleet-relative path (no
+        leading slash), so a pattern anchored with ^ anchors to the fleet root."""
+        real = _resolve(value, self.cwd)
+        root = self.pol.fleet_root.rstrip("/") + "/"
+        return [real] + ([real[len(root):]] if real.startswith(root) else [])
+
     def _cred_hit(self, value: str) -> Optional[str]:
-        for cand in (value, _resolve(value, self.cwd)):
+        for cand in self._path_forms(value):
             pat = first_hit(self.pol.patterns["credential_paths"], cand)
             if pat:
                 return pat.pattern
@@ -152,7 +159,7 @@ class _Checker(ScreeningMixin):
                 return f"protected by policy: {p}"
         if any(fnmatch.fnmatchcase(real, g) for g in self.hook_files):
             return f"protected by policy: hook state file {real}"
-        for cand in (value, real):
+        for cand in self._path_forms(value):
             for key in ("credential_paths", "config_paths") if cred else ("config_paths",):
                 pat = first_hit(self.pol.patterns[key], cand)
                 if pat:
