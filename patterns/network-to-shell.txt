@@ -1,0 +1,21 @@
+# Network-to-shell patterns for tools/scan-extension.py rule (e): fetched
+# content handed to an interpreter. Always high severity in an extension.
+# (The hook has its own broader list in dangerous-commands.txt.)
+#
+# Format: one Python regex per line, searched case-insensitively per line.
+\b(curl|wget|fetch)\b[^\n]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b
+\b(curl|wget|fetch)\b[^\n]*\|\s*(sudo\s+)?(python[0-9.]*|perl|ruby|node|php)\b
+\bwget\b[^\n]*-O\s*-[^\n]*\|
+\bdig\b.*\bTXT\b.*\|
+\b(nslookup|host)\b.*\btxt\b.*\|
+\beval\s+"?\$\(\s*(curl|wget)
+\beval\s+"?`\s*(curl|wget)
+\b(ba|z)?sh\s+<\(\s*(curl|wget)
+\b(ba|z)?sh\s+-c\s+["']?\$\(\s*(curl|wget)
+\bbase64\s+(-d|-D|--decode)\b.*\|\s*(sudo\s+)?(ba|z)?sh\b
+\|\s*base64\s+(-d|-D|--decode)\s*\|\s*(sudo\s+)?(ba|z)?sh\b
+\bpython[0-9.]*\s+-c\s+["'].*import\s+urllib.*\bexec\b
+\bpython[0-9.]*\s+-c\s+["'].*\bexec\s*\(.*(urlopen|requests\.get|b64decode)
+\bnode\s+-e\s+["'].*(https?\.get|fetch\().*\beval\b
+\b(iwr|invoke-webrequest|irm|invoke-restmethod)\b.*\|\s*iex\b
+\biex\s*\(\s*(new-object\s+net\.webclient|iwr|irm)

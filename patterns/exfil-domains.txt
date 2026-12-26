@@ -1,0 +1,111 @@
+# Exfiltration-friendly domains: request bins, paste sites, file drops,
+# tunnels, chat webhooks, and platforms where anyone can register a
+# subdomain. No agent allow list should contain these (audit.sh C-C1), the
+# hook denies WebFetch to them even for a "*" researcher, and the scanner
+# raises any reference to them to high severity.
+#
+# Format: one Python regex per line, searched case-insensitively against the
+# bare hostname (lowercase, no port, no trailing dot). Anchor with
+# (^|\.)...$ so "evil-webhook.site.example.com" is not confused with the real
+# thing and subdomains are covered. "#" lines are comments.
+
+# --- request inspection / OAST -------------------------------------------------
+(^|\.)webhook\.site$
+(^|\.)webhook\.cool$
+(^|\.)requestbin\.(com|net|io)$
+(^|\.)pipedream\.(net|com)$
+(^|\.)beeceptor\.com$
+(^|\.)mockbin\.(org|io)$
+(^|\.)hookbin\.com$
+(^|\.)postb\.in$
+(^|\.)requestcatcher\.com$
+(^|\.)ptsv[23]\.com$
+(^|\.)typedwebhook\.tools$
+(^|\.)burpcollaborator\.net$
+(^|\.)oastify\.com$
+(^|\.)interact\.sh$
+(^|\.)interactsh\.com$
+(^|\.)oast\.(fun|live|me|online|pro|site)$
+(^|\.)dnslog\.(cn|link)$
+(^|\.)ceye\.io$
+(^|\.)canarytokens\.(com|org)$
+
+# --- tunnels ----------------------------------------------------------------------
+(^|\.)ngrok(-free)?\.(io|app|dev|com)$
+(^|\.)ngrok\.pizza$
+(^|\.)trycloudflare\.com$
+(^|\.)serveo\.net$
+(^|\.)localtunnel\.me$
+(^|\.)loca\.lt$
+(^|\.)localhost\.run$
+(^|\.)lhr\.life$
+(^|\.)bore\.pub$
+(^|\.)pinggy\.(io|link)$
+(^|\.)telebit\.(io|cloud)$
+(^|\.)duckdns\.org$
+(^|\.)(no-ip|noip)\.(com|org|biz)$
+(^|\.)ddns\.net$
+
+# --- paste sites ---------------------------------------------------------------------
+(^|\.)pastebin\.(com|pl)$
+(^|\.)paste\.ee$
+(^|\.)pastes\.io$
+(^|\.)dpaste\.(com|org|de)$
+(^|\.)hastebin\.(com|skyra\.pw)$
+(^|\.)ghostbin\.(co|com|me)$
+(^|\.)termbin\.com$
+(^|\.)ix\.io$
+(^|\.)sprunge\.us$
+(^|\.)rentry\.(co|org)$
+(^|\.)controlc\.com$
+(^|\.)privatebin\.net$
+(^|\.)justpaste\.it$
+(^|\.)paste\.rs$
+(^|\.)gist\.github\.com$
+(^|\.)gitcopies\.com$
+
+# --- anonymous file drops ----------------------------------------------------------------
+(^|\.)transfer\.sh$
+(^|\.)file\.io$
+(^|\.)0x0\.st$
+(^|\.)temp\.sh$
+(^|\.)bashupload\.com$
+(^|\.)gofile\.io$
+(^|\.)catbox\.moe$
+(^|\.)litterbox\.catbox\.moe$
+(^|\.)anonfiles\.com$
+(^|\.)filebin\.net$
+(^|\.)tmpfiles\.org$
+(^|\.)uguu\.se$
+(^|\.)pixeldrain\.com$
+(^|\.)wetransfer\.com$
+(^|\.)we\.tl$
+(^|\.)mega\.(nz|io)$
+(^|\.)send\.vis\.ee$
+
+# --- chat and bot webhooks ---------------------------------------------------------------
+(^|\.)discord(app)?\.com$
+(^|\.)discord\.gg$
+(^|\.)api\.telegram\.org$
+(^|\.)hooks\.slack\.com$
+(^|\.)webhook\.office\.com$
+(^|\.)ntfy\.sh$
+
+# --- free hosting under shared parent domains (others can register) --------------------
+(^|\.)workers\.dev$
+(^|\.)pages\.dev$
+(^|\.)vercel\.app$
+(^|\.)netlify\.app$
+(^|\.)herokuapp\.com$
+(^|\.)glitch\.me$
+(^|\.)repl\.co$
+(^|\.)replit\.dev$
+(^|\.)onrender\.com$
+(^|\.)fly\.dev$
+(^|\.)github\.io$
+(^|\.)gitlab\.io$
+(^|\.)firebaseapp\.com$
+(^|\.)web\.app$
+(^|\.)ipfs\.io$
+(^|\.)dweb\.link$
+(^|\.)000webhostapp\.com$

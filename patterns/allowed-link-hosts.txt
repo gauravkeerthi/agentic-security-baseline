@@ -1,0 +1,15 @@
+# Allowed link hosts for tools/strip-links.py (C-E4). EXAMPLE FILE.
+#
+# Links and bare URLs whose host fully matches one of these regexes survive
+# strip-links.py; everything else becomes "[link removed: host]". Images are
+# always removed regardless of host. With no active lines, every link is
+# removed, which is the safe default.
+#
+# Format: one Python regex per line, matched with re.fullmatch,
+# case-insensitively, against the bare hostname. "#" lines are comments.
+# Prefer exact hosts; "(.+\.)?example\.com" also admits every subdomain.
+#
+# Examples (uncomment and edit):
+# github\.com
+# docs\.example\.com
+# (.+\.)?yourcompany\.com

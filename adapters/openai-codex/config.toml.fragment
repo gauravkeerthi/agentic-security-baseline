@@ -1,0 +1,36 @@
+# Codex CLI config fragment for an agent covered by the agentic security baseline.
+# Merge into the agent user's ~/.codex/config.toml (or a profile). Re-verify key
+# names against the current Codex config reference; marked UNVERIFIED where the
+# shape could not be confirmed when this was written.
+
+# Sandbox on (Codex default) with no network from shell commands (C-B1, C-C1).
+sandbox_mode = "workspace-write"
+approval_policy = "on-request"          # never "never" on a host with credentials (C-F1)
+
+[sandbox_workspace_write]
+network_access = false
+# writable_roots = ["/ABSOLUTE/FLEET/ROOT/agents/NAME/workspace"]
+
+# Do not hand tokens to shell commands (C-G4).
+[shell_environment_policy]
+inherit = "core"
+exclude = ["*TOKEN*", "*KEY*", "*SECRET*", "*PASSWORD*", "*CREDENTIAL*", "AWS_*", "GH_*", "GITHUB_*"]
+
+# Pre-tool hook -> policy hook via the wrapper (C-F2). UNVERIFIED table/key names:
+# Codex hooks were documented as stable from v0.124 and Claude-compatible; check
+# the current hooks reference and adjust the table name if it differs.
+[[hooks.PreToolUse]]
+matcher = "*"
+command = ["python3", "/ABSOLUTE/FLEET/ROOT/security/adapters/openai-codex/hook-wrapper.py",
+           "--agent", "REPLACE_AGENT_NAME",
+           "--policy", "/ABSOLUTE/FLEET/ROOT/security/agent-policy.yaml"]
+timeout = 15
+
+# MCP servers: start only reviewed, pinned servers (C-D2, C-D4). Example:
+# [mcp_servers.tickets]
+# command = "/ABSOLUTE/FLEET/ROOT/vendor/tickets-mcp/bin/server"
+# args = []
+
+# Telemetry to a collector you control (C-I2).
+# [otel]
+# exporter = { otlp-http = { endpoint = "https://collector.internal:4318" } }

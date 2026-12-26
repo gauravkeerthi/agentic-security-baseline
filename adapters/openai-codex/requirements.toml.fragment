@@ -1,0 +1,12 @@
+# Codex CLI requirements.toml fragment: admin-enforced constraints the agent
+# cannot override (C-F1, C-D5). Install where Codex reads managed requirements
+# (MDM or the system location in the current Codex docs), owned by root.
+# UNVERIFIED key names: confirm against the current requirements reference.
+
+# Never allow the "never ask" approval policy or the full-access sandbox.
+allowed_approval_policies = ["on-request", "untrusted"]
+allowed_sandbox_modes = ["read-only", "workspace-write"]
+
+# Hooks only from the managed configuration, so a repo-local .codex/ cannot
+# add or remove the policy hook (C-D5). UNVERIFIED key name.
+allow_managed_hooks_only = true

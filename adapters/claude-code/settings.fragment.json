@@ -1,0 +1,132 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/security/tools/policy-hook.py\" --agent REPLACE_AGENT_NAME --policy \"$CLAUDE_PROJECT_DIR/security/agent-policy.yaml\" || exit 2",
+            "timeout": 15,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && python3 security/tools/lockfile.py verify && { [ ! -f security/mcp-defs.lock.json ] || python3 security/tools/mcp-defs-hash.py verify; } || exit 2",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Read(~/.ssh/**)",
+      "Read(~/.gnupg/**)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(**/*.p12)",
+      "Read(**/*.pfx)",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/.envrc)",
+      "Read(~/.netrc)",
+      "Read(~/.aws/**)",
+      "Read(~/.azure/**)",
+      "Read(~/.config/gcloud/**)",
+      "Read(~/.kube/**)",
+      "Read(~/.docker/config.json)",
+      "Read(~/.npmrc)",
+      "Read(**/.npmrc)",
+      "Read(~/.pypirc)",
+      "Read(~/.git-credentials)",
+      "Read(~/.config/gh/**)",
+      "Read(~/.claude/.credentials.json)",
+      "Read(~/.claude.json)",
+      "Read(~/.codex/auth.json)",
+      "Read(~/.gemini/oauth_creds.json)",
+      "Read(~/.config/github-copilot/**)",
+      "Read(~/.openclaw/credentials/**)",
+      "Read(**/.mcp.json)",
+      "Read(~/Library/Keychains/**)",
+      "Edit(**/.claude/settings*.json)",
+      "Edit(~/.claude/settings*.json)",
+      "Edit(**/.claude/hooks/**)",
+      "Edit(**/.claude/agents/**)",
+      "Edit(**/.claude/commands/**)",
+      "Edit(**/.claude/skills/**)",
+      "Edit(**/.claude/plugins/**)",
+      "Edit(~/.claude/**)",
+      "Edit(**/CLAUDE.md)",
+      "Edit(**/CLAUDE.local.md)",
+      "Edit(**/.mcp.json)",
+      "Edit(**/.codex/**)",
+      "Edit(~/.codex/**)",
+      "Edit(**/AGENTS.md)",
+      "Edit(**/.gemini/**)",
+      "Edit(~/.gemini/**)",
+      "Edit(**/.cursor/**)",
+      "Edit(**/.github/workflows/**)",
+      "Edit(**/.vscode/*.json)",
+      "Edit(~/Library/LaunchAgents/**)",
+      "Edit(~/.zshrc)",
+      "Edit(~/.zprofile)",
+      "Edit(~/.zshenv)",
+      "Edit(~/.bashrc)",
+      "Edit(~/.bash_profile)",
+      "Edit(**/.git/hooks/**)",
+      "Edit(**/.git/config)",
+      "Edit(~/.gitconfig)",
+      "Edit(~/.ssh/**)",
+      "Edit(**/agent-policy*.yaml)",
+      "Edit(**/security/tools/**)",
+      "Edit(**/security/patterns/**)",
+      "Edit(**/security/adapters/**)",
+      "Edit(**/security/*.lock.json)",
+      "WebFetch(domain:*)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "filesystem": {
+      "denyWrite": [
+        ".git",
+        "security",
+        ".claude",
+        ".mcp.json"
+      ],
+      "denyRead": [
+        "~/.ssh/**",
+        "~/.gnupg/**",
+        "~/.netrc",
+        "~/.aws/**",
+        "~/.azure/**",
+        "~/.config/gcloud/**",
+        "~/.kube/**",
+        "~/.docker/config.json",
+        "~/.npmrc",
+        "~/.pypirc",
+        "~/.git-credentials",
+        "~/.config/gh/**",
+        "~/.claude/.credentials.json",
+        "~/.claude.json",
+        "~/.codex/auth.json",
+        "~/.gemini/oauth_creds.json",
+        "~/.config/github-copilot/**",
+        "~/.openclaw/credentials/**",
+        "~/Library/Keychains/**"
+      ]
+    },
+    "network": {
+      "allowedDomains": []
+    }
+  }
+}

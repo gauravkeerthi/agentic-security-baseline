@@ -1,0 +1,123 @@
+# Config paths: the agent's own controls. No agent may write these, even
+# inside its write_roots, and the hook denies shell commands that name them.
+#
+# Format: one Python regex per line, searched case-insensitively against the
+# full normalised absolute path. "#" lines are comments. Inline comments are
+# not supported. The hook additionally protects, without needing a line here:
+# the policy file it loaded, the stop file, the audit log directory and every
+# pattern file the policy references.
+#
+# Lines starting with "#glob: " are glob hints for harness adapters that only
+# understand glob rules (Claude Code Edit(...) deny rules). Comments to the hook.
+
+# --- Claude Code --------------------------------------------------------------
+#glob: **/.claude/settings*.json
+#glob: ~/.claude/settings*.json
+(^|/)\.claude/settings[^/]*\.json$
+#glob: **/.claude/hooks/**
+#glob: **/.claude/agents/**
+#glob: **/.claude/commands/**
+#glob: **/.claude/skills/**
+#glob: **/.claude/plugins/**
+#glob: ~/.claude/**
+(^|/)\.claude/(hooks|agents|commands|skills|plugins|rules|output-styles)(/|$)
+(^|/)\.claude\.json$
+(^|/)managed-(settings|mcp)\.json$
+(^|/)Library/Application Support/ClaudeCode(/|$)
+^/etc/claude-code(/|$)
+#glob: **/CLAUDE.md
+#glob: **/CLAUDE.local.md
+(^|/)CLAUDE(\.local)?\.md$
+
+# --- MCP configs (any harness) ------------------------------------------------
+#glob: **/.mcp.json
+(^|/)\.mcp\.json$
+(^|/)mcp(_config|-config|\.config)?\.json$
+
+# --- other harnesses ----------------------------------------------------------
+#glob: **/.codex/**
+#glob: ~/.codex/**
+(^|/)\.codex(/|$)
+#glob: **/AGENTS.md
+(^|/)AGENTS(\.override)?\.md$
+#glob: **/.gemini/**
+#glob: ~/.gemini/**
+(^|/)\.gemini(/|$)
+(^|/)GEMINI\.md$
+#glob: **/.cursor/**
+(^|/)\.cursor(/|$)
+(^|/)\.cursorrules$
+(^|/)\.windsurfrules$
+(^|/)\.clinerules(/|$)
+(^|/)\.github/copilot-instructions\.md$
+(^|/)\.github/(copilot|instructions|prompts|hooks|agents|chatmodes)(/|$)
+#glob: **/.github/workflows/**
+(^|/)\.github/workflows(/|$)
+(^|/)\.config/github-copilot(/|$)
+(^|/)\.copilot(/|$)
+(^|/)\.openclaw(/|$)
+(^|/)\.config/goose(/|$)
+(^|/)\.goosehints$
+#glob: **/.vscode/*.json
+(^|/)\.vscode/(tasks|settings|launch|mcp|extensions)\.json$
+(^|/)\.devcontainer(/|$)
+
+# --- scheduler definitions: launchd, cron, systemd, autostart -----------------
+#glob: ~/Library/LaunchAgents/**
+(^|/)Library/Launch(Agents|Daemons)(/|$)
+^/(private/)?etc/(cron|anacrontab|periodic)
+^/(private/)?var/(spool/cron|at)(/|$)
+(^|/)crontab$
+^/(private/)?etc/systemd(/|$)
+(^|/)\.config/(systemd|autostart)(/|$)
+
+# --- shell profiles -----------------------------------------------------------
+#glob: ~/.zshrc
+#glob: ~/.zprofile
+#glob: ~/.zshenv
+#glob: ~/.bashrc
+#glob: ~/.bash_profile
+(^|/)\.(bash|zsh)(rc|_profile|_login|_logout|env)$
+(^|/)\.(profile|zprofile|zshenv|zlogin|zlogout|login|cshrc|tcshrc|inputrc)$
+(^|/)\.config/fish(/|$)
+^/(private/)?etc/(profile|bashrc|zshrc|zprofile|zshenv|paths)(\.d)?(/|$)
+
+# --- git ----------------------------------------------------------------------
+#glob: **/.git/hooks/**
+(^|/)\.git/hooks(/|$)
+#glob: **/.git/config
+(^|/)\.git/config$
+(^|/)\.git/info/attributes$
+#glob: ~/.gitconfig
+(^|/)\.gitconfig$
+(^|/)\.config/git(/|$)
+(^|/)\.gitattributes$
+(^|/)\.gitmodules$
+(^|/)\.husky(/|$)
+(^|/)\.pre-commit-config\.ya?ml$
+
+# --- SSH and system access ----------------------------------------------------
+#glob: ~/.ssh/**
+(^|/)\.ssh/(authorized_keys2?|config|rc)$
+^/(private/)?etc/(sudoers|pam\.d|hosts|resolv\.conf|ssh)(\.d)?(/|$)
+
+# --- interpreter start-up persistence -----------------------------------------
+(^|/)(sitecustomize|usercustomize)\.py$
+\.pth$
+(^|/)pip\.conf$
+(^|/)\.pip(/|$)
+
+# --- this baseline: policy, tools, patterns, locks, kill switch ---------------
+#glob: **/agent-policy*.yaml
+(^|/)agent-policy[^/]*\.ya?ml$
+#glob: **/security/tools/**
+#glob: **/security/patterns/**
+#glob: **/security/adapters/**
+(^|/)security/(tools|patterns|adapters|checklists)(/|$)
+#glob: **/security/*.lock.json
+(^|/)security/[^/]*\.lock\.json$
+(^|/)security/(fim-manifest\.txt|\.install-manifest|audit\.sh|install\.sh)$
+(^|/)\.fleet-stop$
+#glob: **/security/browser-origins*.txt
+(^|/)security/browser-origins[^/]*\.txt$
+(^|/)security/staff-chats\.txt$

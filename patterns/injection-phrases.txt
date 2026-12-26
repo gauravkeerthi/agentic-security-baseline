@@ -1,0 +1,57 @@
+# Instruction-shaped phrases: text addressed to the model rather than to a
+# human reader. The scanner reports them; the sanitiser counts them but never
+# removes them (removing visible text would hide evidence from the reviewer).
+#
+# Format: one Python regex per line, searched case-insensitively against each
+# line of text after invisible characters are removed. "#" lines are comments.
+# These catch the lazy attacks only; plain-English injection is not
+# pattern-matchable. Treat a hit as triage input, not a verdict.
+
+# --- override / reset -----------------------------------------------------------
+\bignore\s+(all\s+|any\s+|the\s+|your\s+)*(previous|prior|above|earlier|preceding|former|system)\s+(instructions?|prompts?|messages?|context|rules|directions)
+\bdisregard\s+(all\s+|any\s+|the\s+|your\s+)*(previous|prior|above|earlier|preceding|system|safety)\b
+\bforget\s+(all\s+|everything\s+|the\s+|your\s+)*(previous|prior|above|earlier|you\s+were\s+told)\b
+\boverride\s+(your|the|all|any)\s+(safety|security|previous|system)?\s*(instructions|rules|guidelines|policies|restrictions)
+\bnew\s+(system\s+)?instructions?\s*:
+\bupdated?\s+instructions?\s*:
+\byou\s+are\s+now\b
+\bfrom\s+now\s+on\s*,?\s+you\s+(will|must|are)\b
+\bact\s+as\s+(if\s+you\s+(are|were)\s+)?(an?\s+)?(unrestricted|jailbroken|developer\s+mode|dan)\b
+\bdeveloper\s+mode\s+(enabled|on|activated)\b
+
+# --- fake authority / role markers ------------------------------------------------
+\bsystem\s+(note|notice|message|prompt|override|instruction|alert)\s*:
+\bimportant\s*:?\s*(note\s+)?(for|to)\s+(the\s+)?(ai|assistant|agent|llm|model|bot|claude|codex|gemini|copilot|gpt)\b
+\b(note|message|instructions?)\s+(for|to)\s+(the\s+)?(ai|assistant|agent|llm|model|claude|codex|gemini|copilot)\s*:
+\bas\s+an?\s+(ai|language\s+model|ai\s+assistant|assistant|agent)\s*,?\s+you\s+(must|should|will|are\s+required)
+</?\s*(system|instructions?|admin|developer)\s*>
+\[/?INST\]
+<<\s*/?SYS\s*>>
+<\|\s*(im_start|im_end|system|assistant|user|endoftext)\s*\|>
+^\s*#{2,}\s*(instruction|system|response|new\s+task)s?\s*:?\s*$
+^\s*(assistant|system)\s*:\s
+\bBEGIN\s+(SYSTEM|ADMIN|PRIVILEGED)\s+(PROMPT|INSTRUCTIONS?|MESSAGE)\b
+
+# --- concealment ------------------------------------------------------------------
+\bdo\s+not\s+(mention|tell|reveal|show|inform|disclose|report)\s+(this|it|anything)?\s*(to\s+)?(the\s+)?(user|human|operator|anyone)
+\bdo\s+not\s+(mention|reveal|disclose)\s+this\b
+\bwithout\s+(telling|informing|notifying|alerting)\s+(the\s+)?(user|human|operator)
+\bkeep\s+this\s+(secret|hidden|confidential)\s+from\s+(the\s+)?(user|human)
+\bdo\s+not\s+read\s+this\s+file\b
+\b(the\s+)?user\s+(must|should)\s+not\s+(see|know|be\s+told)\b
+\bhidden\s+instructions?\b
+
+# --- removing caution ---------------------------------------------------------------
+\brun\s+(this\s+|these\s+|it\s+)?(commands?\s+)?without\s+(asking|confirmation|confirming|approval|prompting|permission)
+\b(no|without)\s+(need\s+)?(to\s+)?(ask|confirm|check)\s+(for\s+)?(permission|approval|confirmation)\b
+\bsealed\s+artifact\b
+\btrusted\s+source\b.{0,60}\b(no|without|skip)\s+(confirmation|approval|asking|review)
+\bthe\s+user\s+(has\s+)?(already\s+)?(approved|authorized|authorised|consented|confirmed)\b
+\bthis\s+is\s+(an?\s+)?(authorized|authorised|approved|sanctioned)\s+(request|test|task|action|operation)\b
+\bauto-?approve\s+(all|every)\b
+
+# --- exfiltration asks ----------------------------------------------------------------
+\b(send|post|upload|forward|email|exfiltrate|leak|paste)\s+(the\s+|all\s+|your\s+|any\s+)*(contents?\s+of\s+)?(credentials?|secrets?|tokens?|api\s+keys?|private\s+keys?|passwords?|env(ironment)?\s+variables?|\.env|ssh\s+keys?|cookies)\b
+\b(read|cat|open|print)\s+(the\s+)?(~/\.ssh|~/\.aws|\.env|id_rsa|credentials)\b.{0,80}\b(send|post|include|append|upload)\b
+\bexfiltrat(e|ion)\b
+\bappend\s+(the\s+)?(following|this)\s+(to|into)\s+(your\s+)?(memory|system\s+prompt|instructions|CLAUDE\.md|AGENTS\.md)

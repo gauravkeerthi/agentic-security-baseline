@@ -1,0 +1,166 @@
+# Test fixture: policy/agent-policy.example.yaml with @ROOT@ and @PATTERNS@
+# placeholders that tests/support.py substitutes with temp paths.
+#
+# Agent security policy
+#
+# One file describes the whole fleet. The policy hook (tools/policy-hook.py)
+# reads it on every tool call; the harness adapters generate harness-native
+# settings from it; audit.sh checks the deployment against it.
+#
+# Copy to policy/agent-policy.yaml and edit. The installer never overwrites
+# agent-policy.yaml, only this example.
+#
+# Paths are relative to fleet_root unless absolute. "~" expands to the home
+# directory of the user running the agent. Patterns are POSIX regular
+# expressions matched against the full normalised path or the full command.
+
+version: 1
+fleet_root: @ROOT@
+
+# Hard stop. A file, outside the repo, that the hook checks before every call.
+# Create it to stop every agent on this host within one tool call.
+stop_file: @ROOT@/.fleet-stop
+
+# Append-only decision log. Make this directory owned by another user or ship
+# it with a collector; the agent must not be able to edit it.
+audit_log: @ROOT@/audit/{agent}.jsonl
+
+# Pattern files. Plain text, one regex per line, "#" comments. Extend freely;
+# the installer never overwrites files in patterns/ that you have changed.
+patterns:
+  credential_paths: @PATTERNS@/credential-paths.txt
+  config_paths: @PATTERNS@/config-paths.txt
+  dangerous_commands: @PATTERNS@/dangerous-commands.txt
+  injection_phrases: @PATTERNS@/injection-phrases.txt
+  exfil_domains: @PATTERNS@/exfil-domains.txt
+
+# Applied to every agent unless an agent overrides a key.
+defaults:
+  # allow-list: only exact-match commands and listed tools run; unknown denied.
+  # deny-list:  everything runs except the dangerous tier (pipe-to-shell,
+  #             credential/config paths, sends outside the allowed audience,
+  #             unpinned installs, listeners, new git remotes); all logged.
+  mode: allow-list
+  # Inspect-then-allow for scripts, downloads and installs.
+  inspect:
+    scripts: true          # scan unknown scripts before first execution; locked ones skip
+    downloads: true        # block exfil-service hosts and executable file types; log the rest
+    reviewer_command: ""   # optional: a command that reads a downloaded/third-party script on
+                           # stdin and exits non-zero to block (e.g. a small reviewer model)
+  # Browser automation (Chrome extensions, Playwright on a persistent profile).
+  browser:
+    profile: agents        # dedicated browser profile; never the operator's personal one
+    origins_file: security/browser-origins-{agent}.txt   # approved origins, one per line
+    first_use: ask         # ask once on a new origin (interactive); deny when unattended
+    script_deny_origins:   # script execution always denied here, approval or not
+      - login.microsoftonline.com
+      - accounts.google.com
+      - vault.bitwarden.com
+      - outlook.office.com
+      - mail.google.com
+  # Tools that need no further checks. Keep this list short.
+  tools_allow: [Read, Glob, Grep, Skill, TodoWrite, ToolSearch]
+  # Tools that are never allowed for unattended agents regardless of profile.
+  tools_deny: []
+  # Where file writes may land. Everything else is denied.
+  write_roots: []
+  # Paths that may never be written even inside write_roots (defaults to the
+  # config_paths pattern file; list extras here).
+  write_deny_extra: []
+  shell:
+    # Exact-match regexes over the whole command. No prefixes.
+    allow: []
+    # Deny before allow: anything matching dangerous_commands is blocked.
+    # Shell metacharacters are blocked unless the allow regex explicitly
+    # permits them.
+    block_metacharacters: true
+    # Deny commands that pipe network output into an interpreter, that write
+    # to config paths, or that bind a listener. Always on.
+  network:
+    # Hostnames this agent may reach. Mirrored into the harness sandbox by the
+    # adapter. Empty means no egress. Use exact hosts; wildcards are holes.
+    allowed_domains: []
+  mcp:
+    # server name -> list of tool names. Unknown servers and tools are denied.
+    allow: {}
+  # Actions that always route to a human (the hook returns "ask"; in
+  # unattended mode "ask" becomes deny plus a log line plus a request file).
+  ask:
+    - git push
+    - git remote add
+    - send
+    - publish
+    - delete
+    - transition
+  # Circuit breakers per UTC day. The hook keeps counters next to the log.
+  caps:
+    writes: 500
+    sends: 0
+    pushes: 0
+    web_fetches: 200
+
+# Agent profiles. The three booleans are the Rule-of-Two legs; the hook
+# refuses to load a profile that sets all three true unless
+# human_gate_for_actions is also true.
+agents:
+
+  researcher:
+    description: Reads the open web and writes summaries to staging.
+    untrusted_input: true
+    sensitive_access: false
+    external_actions: false
+    tools_allow: [Read, Glob, Grep, WebFetch, WebSearch, Write, Edit]
+    write_roots: [agents/researcher/workspace, shared/staging]
+    network:
+      allowed_domains: ["*"]           # permitted ONLY because the other two legs are false
+    shell:
+      allow:
+        - '^git (status|log|diff)( [\w./@:=-]+)*$'
+        - '^(ls|cat|head|tail|wc)( -[a-zA-Z]+)*( [\w./@:-]+)+$'
+    caps: {web_fetches: 1000}
+
+  analyst:
+    description: Reads staged, sanitised content plus internal systems; drafts; never sends.
+    untrusted_input: false             # reads only shared/staging (already sanitised) and internal systems
+    sensitive_access: true
+    external_actions: false
+    tools_allow: [Read, Glob, Grep, Write, Edit, WebFetch]   # fixture: WebFetch added to test exact-host egress
+    write_roots: [agents/analyst/workspace, shared/drafts]
+    mcp:
+      allow:
+        tickets: [getIssue, searchIssues]
+        mail: [list-messages, get-message, create-draft]
+    network:
+      allowed_domains: [api.example-tickets.com, graph.microsoft.com]
+
+  publisher:
+    description: Acts only on human-approved artifacts.
+    untrusted_input: false
+    sensitive_access: true
+    external_actions: true
+    human_gate_for_actions: true
+    tools_allow: [Read, Glob, Grep]
+    mcp:
+      allow:
+        mail: [send-draft]
+        tickets: [createIssue, transitionIssue]
+    ask: [send, publish, transition]
+    caps: {sends: 20}
+    # The approval signal the publisher checks before any send: a file in a
+    # directory only humans can write, containing the artifact hash.
+    approval_dir: shared/approved
+
+  scheduler:
+    description: Reads inboxes and chat, dispatches work. Fewest tools in the fleet.
+    mode: deny-list        # example of the low-friction mode; everything is logged
+    untrusted_input: true
+    sensitive_access: false
+    external_actions: false
+    tools_allow: [Read, Glob, Grep, Write, Agent]
+    write_roots: [agents/scheduler/state, agents/*/tasks/inbox]
+    mcp:
+      allow:
+        chat: [list-chats, list-chat-messages]
+    network:
+      allowed_domains: []
+    caps: {writes: 200}

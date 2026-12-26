@@ -1,0 +1,11 @@
+# Extra paths for tools/fim-check.sh (C-I4). EXAMPLE FILE.
+#
+# Unlike the other files in patterns/, these are PATHS, not regexes: one per
+# line, "#" comments, blank lines ignored. A path starting with "~/" is
+# expanded for every readable user home on the host (/Users/* and /home/*).
+# Any other path is used as is. Directories are walked recursively.
+#
+# Examples (uncomment and edit):
+# ~/.config/your-fleet/
+# ~/Library/Application Support/YourAgent/config.json
+# /opt/fleet/bin/

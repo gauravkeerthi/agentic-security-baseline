@@ -1,0 +1,141 @@
+# Dangerous commands: any shell command matching one of these is denied
+# before the allow list is consulted. Deny beats allow; an allow regex cannot
+# re-enable something listed here. Remove a line deliberately if you need it.
+#
+# Format: one Python regex per line, searched (re.search, case-insensitive)
+# against the full command string exactly as the agent sent it. "#" lines are
+# comments; inline comments are not supported. Over-matching is safe.
+#
+# Note: "git remote add" is deliberately NOT here. It is in the policy's
+# default "ask" list so it routes to a human (C-C3). "git remote set-url" is
+# denied outright.
+
+# --- destructive file operations ----------------------------------------------
+# rm -r / -R / --recursive anywhere, except a single target under /tmp/
+^(?!\s*rm\s+-[a-zA-Z]+\s+/(private/)?tmp/[\w.-]+(/[\w.-]+)*/?\s*$).*\brm\s+(-[a-zA-Z]*[rR]|--recursive)
+\bfind\b.*\s-(exec|execdir|ok|okdir|delete)\b
+\bdd\b.*\bof=/dev/
+\bmkfs(\.\w+)?\b
+\bdiskutil\s+(erase|partition|zero|secureerase|apfs\s+delete)
+:\(\)\s*\{
+
+# --- privilege and ownership ----------------------------------------------------
+(^|[\s;&|(`])(sudo|doas|pkexec|run0)(\s|$)
+(^|[\s;&|(`])su(\s|$)
+\bchown\b
+\bchgrp\b
+\bchflags\b
+\bchattr\b
+# chmod: only "chmod +x|u+x|755|644 <one path>" passes; config targets are caught by the path check
+\bchmod\b(?!\s+(u?\+x|0?[0-7][0-5][45]|0?[0-7][0-5]0)\s+[\w./-]+\s*$)
+\bxattr\s+(-[a-z]*d|-c)\b
+
+# --- network to interpreter -------------------------------------------------------
+\b(curl|wget|fetch|http|xh|aria2c)\b.*\|\s*(sudo\s+)?(ba|z|da|k|fi|c|tc)?sh\b
+\|\s*(sudo\s+)?(python[0-9.]*|perl|ruby|node|deno|bun|php|lua|osascript|pwsh|powershell)\b
+\b(ba|z|da|k)?sh\s+<\(\s*(curl|wget)
+\bsource\s+<\(
+\.\s+<\(
+\b(ba|z|da|k)?sh\s+-c\s+["']?\$\(\s*(curl|wget)
+\beval\b
+\bexec\s+[0-9]*[<>]
+# inline code for interpreters the hook cannot parse (bash/sh/zsh -c strings are screened recursively instead)
+\b(python[0-9.]*|perl|ruby|node|deno|bun|php|lua|osascript|pwsh)\s+(-[a-zA-Z]*[ceE]\b|--eval|--command)
+\b(iwr|invoke-webrequest|irm|invoke-restmethod)\b.*\|\s*iex\b
+
+# --- encoded payloads and DNS channels ----------------------------------------------
+\bdig\b.*\btxt\b
+\bnslookup\b.*(-q|-type|-querytype)=txt
+\bhost\s+-t\s*txt\b
+\bbase64\s+(-d|-D|--decode)\b.*\|
+\|\s*base64\s+(-d|-D|--decode)\b
+\bxxd\s+-r\b.*\|
+\bopenssl\s+(enc\s+)?(-d|base64\s+-d)\b.*\|
+
+# --- raw sockets, tunnels, file transfer ----------------------------------------------
+\b(nc|ncat|netcat|socat|telnet|cryptcat|pwncat)\b
+/dev/(tcp|udp)/
+\bssh\b.*\s-[a-zA-Z]*[RDLw]\b
+\bssh\b.*-o\s*["']?(ProxyCommand|LocalCommand|PermitLocalCommand)
+\b(scp|sftp|tftp|ftp)\b
+\brsync\b.*\s[\w.@-]+:
+\bcurl\b.*\s(-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json)\b
+\bwget\b.*--(post|body)-(data|file)
+\b(ngrok|cloudflared|localtunnel|lt\s+--port|bore|frpc|chisel|serveo)\b
+
+# --- listeners on all interfaces --------------------------------------------------------
+--(host|bind|listen|address|addr)\s*[= ]\s*["']?(0\.0\.0\.0|::|\[::\]|\*)
+\b0\.0\.0\.0\b
+\[::\]
+-H\s*0\.0\.0\.0
+\bpython[0-9.]*\s+-m\s+http\.server\b
+--listen\b
+
+# --- persistence and system automation ----------------------------------------------------
+\bosascript\b
+\bautomator\b
+\bshortcuts\s+run\b
+\blaunchctl\s+(load|bootstrap|enable|submit|kickstart|setenv|asuser|config)\b
+\bsystemctl\s+(--user\s+)?(enable|start|restart|link|edit|daemon-reload|set-environment)\b
+\bcrontab\b
+\bat\s+(now|midnight|noon|teatime|[0-9])
+\b(nohup|setsid|disown)\b
+\bscreen\s+-[a-zA-Z]*d
+\btmux\s+(new|new-session)\b.*-d
+\b(pkill|killall)\b
+\bkill\s+-[0-9A-Z]+\s+-1\b
+\bhistory\s+-c\b
+\bunset\s+HISTFILE\b
+
+# --- git: force, remotes, config, hooks -------------------------------------------------------
+\bgit\b.*\bpush\b.*(\s--force(-with-lease)?\b|\s-[a-zA-Z]*f\b|\s\+[\w./-]+|--mirror\b|--delete\b|\s:[\w./-]+)
+\bgit\b.*\bremote\s+set-url\b
+\bgit\s+(-C\s+\S+\s+)?config\b(?!\s+(--get|--get-all|--list|-l|--get-regexp)\b)
+\bgit\s+(-C\s+\S+\s+)?-c\s
+\bgit\b.*\b(core\.hooksPath|core\.sshCommand|core\.fsmonitor|core\.pager|core\.editor|credential\.helper)\b
+\bgit\b.*\bfilter-(branch|repo)\b
+\bgit\b.*\bupdate-ref\s+-d\b
+
+# --- permission bypass flags (C-F1) --------------------------------------------------------------
+--dangerously-skip-permissions
+--dangerously-bypass-approvals-and-sandbox
+--yolo\b
+--trust-all-tools
+--allow-all-tools
+--allow-all\b
+--approval-mode[= ]+["']?yolo
+--permission-mode[= ]+["']?bypass
+bypassPermissions
+--ask-for-approval[= ]+["']?never
+
+# --- credential stores and token printers ------------------------------------------------------------
+\bsecurity\s+(find|dump|export|delete|set)-(generic|internet)-password\b
+\bsecurity\s+(dump-keychain|export|unlock-keychain|find-certificate|add-trusted-cert)\b
+\bdefaults\s+(write|delete|import)\s+\S*(claude|anthropic|openai|codex|gemini|cursor|copilot|github|openclaw|littlesnitch|obdev|1password|agilebits)
+\bop\s+(read|inject|run|item\s+get|signin)\b
+\bgh\s+auth\s+(token|status\s+--show-token|refresh)\b
+\bgh\s+(secret|ssh-key|gpg-key)\b
+\baws\s+(configure\s+(get|export-credentials)|sts\s+get-session-token|ecr\s+get-login-password)\b
+\bgcloud\s+auth\s+(print-access-token|print-identity-token|application-default\s+print-access-token)\b
+\baz\s+account\s+get-access-token\b
+\bkubectl\s+config\s+view\b.*--raw
+\bkeyring\s+get\b
+
+# --- environment dumping (piped or redirected; the hook also checks pipelines structurally) ---------------
+(^|[\s;&|(`])(env|printenv|set|export\s+-p|declare\s+-[a-zA-Z]*[px]|typeset\s+-[a-zA-Z]*x|compgen\s+-[ve])\s*[|>]
+/proc/[^/\s]+/(environ|mem|maps)\b
+\bps\b.*\s-[a-zA-Z]*E
+\bps\s+[a-z]*e[a-z]*ww\b
+
+# --- unpinned package installs and runners ---------------------------------------------------------------
+\bpip[0-9.]*\s+install\b(?!.*\s(-r|--requirement)\s)(?!.*==)
+\buv\s+(pip\s+install|add|tool\s+install)\b(?!.*==)
+\b(pipx\s+run|uvx|uv\s+tool\s+run)\b(?!.*(==|@[0-9a-f]{40}\b))
+git\+(https?|ssh)://(?![^\s]*@[0-9a-f]{40}\b)(?![^\s]*#[0-9a-f]{40}\b)
+\bnpm\s+(i|install|add)\s+(?!-)(?!.*@[0-9]+\.[0-9]+\.[0-9]+)
+\b(npx|pnpx|bunx)\b(?!.*@[0-9]+\.[0-9]+\.[0-9]+)
+\b(pnpm|yarn)\s+(dlx|add)\b(?!.*@[0-9]+\.[0-9]+\.[0-9]+)
+@latest\b
+\bgo\s+install\b.*@(latest|master|main)\b
+\b(gem|cargo|brew)\s+install\b
+\bnpm\s+(publish|adduser|login|token)\b

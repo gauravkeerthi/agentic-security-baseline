@@ -1,0 +1,20 @@
+# Permission-bypass flags and settings (C-F1). audit.sh fails Tier 0 if any of
+# these appears in a launcher, script, plist, cron entry or config under the
+# target. dangerous-commands.txt also denies them in agent shell commands.
+#
+# Format: one Python regex per line, searched case-insensitively.
+--dangerously-skip-permissions
+--dangerously-bypass-approvals-and-sandbox
+--yolo\b
+--trust-all-tools
+--allow-all-tools
+--allow-all-paths
+--approval-mode[= ]+["']?yolo
+--permission-mode[= ]+["']?bypass
+"?defaultMode"?\s*[:=]\s*["']?bypassPermissions
+--ask-for-approval[= ]+["']?never
+approval_policy\s*=\s*["']never["']
+"?autoApprove"?\s*[:=]\s*(true|\[\s*["'])
+"?alwaysAllow"?\s*[:=]\s*\[\s*["']
+"?chat\.tools\.autoApprove"?\s*:\s*true
+"?tools\.elevated"?\s*[:=]\s*(true|["']?(on|full))

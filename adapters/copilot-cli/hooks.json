@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "python3 /ABSOLUTE/FLEET/ROOT/security/adapters/copilot-cli/hook-wrapper.py --agent REPLACE_AGENT_NAME --policy /ABSOLUTE/FLEET/ROOT/security/agent-policy.yaml",
+        "cwd": ".",
+        "timeoutSec": 10
+      }
+    ],
+    "sessionStart": [
+      {
+        "type": "command",
+        "bash": "cd /ABSOLUTE/FLEET/ROOT && python3 security/tools/lockfile.py verify",
+        "cwd": ".",
+        "timeoutSec": 30
+      }
+    ]
+  }
+}
