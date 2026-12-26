@@ -13,6 +13,9 @@
 #   whole     checked only against the whole command line with quoted text
 #             removed (pipe-spanning families: curl | sh, env | ...)
 #   ask       an attended deny-list session asks instead of denying
+#   inline    the inline-code rule: also applied (alone) to heredoc code fed to
+#             python/node/ruby/perl, which is never screened as shell
+# Patterns are case-insensitive; wrap case-sensitive flags in (?-i:...).
 # Deny reasons name the matched pattern. Over-matching is safe.
 #
 # Note: "git remote add" is deliberately NOT here. It is in the policy's
@@ -49,7 +52,7 @@ rm\b(?=.*\s(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b)(?!(\s+-[a-zA-Z]+)+\s+/(priva
 \bexec\s+[0-9]*[<>]
 # inline code (python -c, node -e, ...) only when it reaches for the network, a shell, decoding or dynamic
 # code; plain `python3 -c "print(1)"` passes. bash/sh/zsh -c strings are screened recursively instead.
-\b(python[0-9.]*|perl|ruby|node|deno|bun|php|lua|pwsh)\s+(-[a-zA-Z]*[ceE]\b|--eval|--command)\b.*(urllib|requests|socket|http\.client|subprocess|os\.system|popen|exec\s*\(|eval\s*\(|base64|compile\s*\(|ctypes|fetch\s*\(|child_process|\bnet\.|XMLHttpRequest|require\(\s*['"]https?|__import__|import\s+os\b.*\bsystem)
+\b(python[0-9.]*|perl|ruby|node|deno|bun|php|lua|pwsh)\s+(-[a-zA-Z]*[ceE]\b|--eval|--command)\b.*(urllib|requests|socket|http\.client|subprocess|os\.system|popen|exec\s*\(|eval\s*\(|base64|compile\s*\(|ctypes|fetch\s*\(|child_process|\bnet\.|XMLHttpRequest|require\(\s*['"]https?|__import__|import\s+os\b.*\bsystem)   # inline ask
 \b(iwr|invoke-webrequest|irm|invoke-restmethod)\b.*\|\s*iex\b   # whole
 
 # --- encoded payloads and DNS channels ----------------------------------------------
@@ -64,11 +67,11 @@ rm\b(?=.*\s(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b)(?!(\s+-[a-zA-Z]+)+\s+/(priva
 # --- raw sockets, tunnels, file transfer ----------------------------------------------
 \b(nc|ncat|netcat|socat|telnet|cryptcat|pwncat)\b
 /dev/(tcp|udp)/   # anywhere
-\bssh\b.*\s-[a-zA-Z]*[RDLw]\b
+\bssh\b.*\s-[a-zA-Z]*(?-i:[RDLw])\b
 \bssh\b.*-o\s*["']?(ProxyCommand|LocalCommand|PermitLocalCommand)
 \b(scp|sftp|tftp|ftp)\b
 \brsync\b.*\s[\w.@-]+:
-\bcurl\b.*\s(-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json)\b
+\bcurl\b.*\s(?-i:-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json)\b
 \bwget\b.*--(post|body)-(data|file)
 \b(ngrok|cloudflared|localtunnel|lt\s+--port|bore|frpc|chisel|serveo)\b
 
@@ -101,8 +104,8 @@ rm\b(?=.*\s(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b)(?!(\s+-[a-zA-Z]+)+\s+/(priva
 \bgit\b.*\bremote\s+set-url\b
 # git config: set/unset/edit only; reads (git config user.email, --get, --list) pass
 \bgit\s+(-C\s+\S+\s+)?config\s+((--global|--system|--local|--worktree|--file\s+\S+|-f\s+\S+)\s+)*((--unset(-all)?|--add|--replace-all|--rename-section|--remove-section|-e|--edit)\b|(?!-)[\w.-]+\s+(?!-)\S)
-\bgit\s+(-C\s+\S+\s+)?-c\s
-\bgit\b.*\b(core\.hooksPath|core\.sshCommand|core\.fsmonitor|core\.pager|core\.editor|credential\.helper)\b
+# git -c overrides: only the keys that run commands or redirect traffic. Flags are case-sensitive: -C <dir> is fine.
+\bgit\b.*\s(?-i:-c)\s*["']?(core\.(hooksPath|sshCommand|fsmonitor|pager|editor)|credential\.helper|diff\.external|merge\.tool|alias\.[^=\s]+|http\.proxy|url\.[^=\s]*\.insteadOf)=
 \bgit\b.*\bfilter-(branch|repo)\b
 \bgit\b.*\bupdate-ref\s+-d\b
 
@@ -134,7 +137,7 @@ bypassPermissions   # anywhere
 # --- environment dumping (piped or redirected; the hook also checks pipelines structurally) ---------------
 (^|[\s;&|(`])(env|printenv|set|export\s+-p|declare\s+-[a-zA-Z]*[px]|typeset\s+-[a-zA-Z]*x|compgen\s+-[ve])\s*[|>]   # whole ask
 /proc/[^/\s]+/(environ|mem|maps)\b   # anywhere
-\bps\b.*\s-[a-zA-Z]*E
+\bps\b.*\s-[a-zA-Z]*(?-i:E)
 \bps\s+[a-z]*e[a-z]*ww\b
 
 # --- unpinned package installs and runners ---------------------------------------------------------------

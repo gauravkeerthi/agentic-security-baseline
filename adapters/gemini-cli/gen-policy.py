@@ -63,7 +63,10 @@ CMD_KEY = '"command":"'
 def anchors_to_json(rx: str) -> str:
     """Rewrite ^ and $ anchors so a path/command regex works inside a JSON string
     value: ^ -> just after the opening quote, $ -> just before the closing quote.
-    Characters inside [...] and escaped characters are left alone."""
+    Characters inside [...] and escaped characters are left alone. Python's
+    scoped (?-i:...) becomes (?:...): Gemini (JavaScript) regexes are
+    case-sensitive already and do not accept scoped flags."""
+    rx = rx.replace("(?-i:", "(?:")
     out, i, in_class = [], 0, False
     while i < len(rx):
         c = rx[i]

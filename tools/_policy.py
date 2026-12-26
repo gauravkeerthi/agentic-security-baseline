@@ -118,7 +118,7 @@ def read_pattern_lines(path: str) -> List[Tuple[int, str]]:
     return out
 
 
-MARKERS = {"anywhere", "whole", "ask"}
+MARKERS = {"anywhere", "whole", "ask", "inline"}
 
 
 def pattern_markers(path: str) -> Dict[str, set]:

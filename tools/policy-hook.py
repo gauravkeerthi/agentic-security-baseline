@@ -63,6 +63,8 @@ from _policy import AgentConfig, Policy, PolicyError, first_hit, load_patterns  
 READ_TOOLS = {"Read", "Glob", "Grep", "LS", "NotebookRead"}
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 PATH_KEYS = ("file_path", "path", "notebook_path")
+WRITE_KEYS = ("file_path", "notebook_path")
+WRITE_NAME_RE = re.compile(r"write|edit|save|create_file|append", re.IGNORECASE)
 DEFAULT_POLICY = os.path.join(".", "security", "agent-policy.yaml")
 MAX_STDIN = 4 * 1024 * 1024
 EXTRA_PATTERNS = ("network-to-shell", "bypass-flags")
@@ -205,8 +207,13 @@ class _Checker(ScreeningMixin):
             return self._web(tool, tin)
         if tool in READ_TOOLS:
             return self._read(tool, tin)
-        if tool in WRITE_TOOLS or any(k in tin for k in PATH_KEYS):
+        named_write = bool(WRITE_NAME_RE.search(tool)) and "path" in tin  # e.g. save_file(path=...), not TodoWrite
+        if tool in WRITE_TOOLS or any(k in tin for k in WRITE_KEYS) or named_write:
             return self._write(tool, tin)
+        if isinstance(tin.get("path"), str):  # a bare path on another tool is read-like, not a write
+            verdict = self._cred_verdict(tin["path"], f"{tool} of")
+            if verdict:
+                return verdict
         return Decision("allow", f"{tool} {'is in tools_allow' if tool in ac.tools_allow else 'allowed (deny-list mode)'}",
                         "tools_allow")
 

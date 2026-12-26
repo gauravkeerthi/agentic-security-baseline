@@ -75,7 +75,7 @@ class ScreeningMixin:
         return VAR_RE.sub(lambda m: assigned.get(m.group(1), os.environ.get(m.group(1), m.group(0))), token)
 
     def _rule_hit(self, seg: _shell.Segment, eff: List[str]):
-        """First (pattern, markers, source) that fires for this segment, honouring anchoring."""
+        """First (pattern, markers, source, match) that fires for this segment, honouring anchoring."""
         cmd = self._cmd_text(eff)
         alt = self._cmd_text(eff[1:]) if eff[:1] == ["sudo"] else ""
         for pat, marks, source in self.rules:
@@ -86,11 +86,14 @@ class ScreeningMixin:
             else:
                 hit = pat.match(cmd) or (alt and pat.match(alt))
             if hit:
-                return pat, marks, source
+                return pat, marks, source, hit
         return None
 
-    def _rule_deny(self, pat, marks, source: str, prefix: str = "") -> Decision:
-        d = _deny(f"{prefix}matches {source}: {pat.pattern[:60]}", "dangerous_command", pat.pattern)
+    def _rule_deny(self, pat, marks, source: str, prefix: str = "", match=None) -> Decision:
+        if "inline" in marks and match is not None and match.lastindex:
+            d = _deny(f"{prefix}inline code uses '{match.group(match.lastindex)}'", "inline_code", pat.pattern)
+        else:
+            d = _deny(f"{prefix}matches {source}: {pat.pattern[:60]}", "dangerous_command", pat.pattern)
         return self._soft(d) if "ask" in marks else d
 
     # -- shell -------------------------------------------------------------------
@@ -191,15 +194,21 @@ class ScreeningMixin:
                 if d.decision == "ask":
                     info["asks"].append(d)
             elif consumer:
+                # Code for a non-shell interpreter: only the inline-code rule applies, never shell patterns.
                 code = self._cmd_text([consumer, "-c", flat])
-                pat = first_hit(self.pol.patterns["dangerous_commands"], code)
+                for pat, marks, source in self.rules:
+                    m = pat.match(code) if "inline" in marks else None
+                    if m:
+                        d = self._rule_deny(pat, marks, source, f"heredoc for {consumer}: ", m)
+                        if d.decision == "deny":
+                            return d
+                        info["asks"].append(d)
+                        break
+            else:
+                pat = first_hit(self.extra["network-to-shell"], flat)
                 if pat:
-                    return _deny(f"heredoc code for {consumer} matches dangerous_commands: {pat.pattern[:60]}",
+                    return _deny(f"heredoc or here-string contains network-to-shell: {pat.pattern[:60]}",
                                  "dangerous_command", pat.pattern)
-            pat = first_hit(self.extra["network-to-shell"], flat)
-            if pat:
-                return _deny(f"heredoc or here-string contains network-to-shell: {pat.pattern[:60]}",
-                             "dangerous_command", pat.pattern)
             for tok in TOKEN_SPLIT_RE.split(body):
                 verdict = self._cred_verdict(tok, "heredoc mentions") if tok else None
                 if verdict and verdict.decision == "deny":
@@ -217,7 +226,8 @@ class ScreeningMixin:
             return self._unparseable(f"command name built at run time ({eff[0][:40]}) cannot be screened"), info
         hit = self._rule_hit(seg, eff)
         if hit:
-            d = self._rule_deny(*hit)
+            pat, marks, source, match = hit
+            d = self._rule_deny(pat, marks, source, match=match)
             if d.decision == "deny":
                 return d, info
             info["asks"].append(d)
@@ -297,7 +307,7 @@ class ScreeningMixin:
             if self._under(target, self.roots):
                 notes.append(f"not inspected (under write roots): {target}")
             elif "$" in target:
-                return _deny(f"script path {target} has an unresolved variable; cannot inspect", "inspect")
+                return self._soft(_deny(f"script path {target} has an unresolved variable; cannot inspect", "inspect"))
             else:
                 d = self._inspect_script(target, pushes)
                 if d.decision != "allow":
@@ -376,7 +386,7 @@ class ScreeningMixin:
 
     def _inspect_script(self, path: str, pushes: Optional[str]) -> Decision:
         if not os.path.isfile(path):
-            return _deny(f"script {path} not found; cannot inspect", "inspect")
+            return self._soft(_deny(f"script {path} not found; cannot inspect", "inspect"))
         root = self.pol.fleet_root
         if _inspect.locked(root, path):
             return Decision("allow", f"locked: {path}", "inspect", cap_class=pushes)
