@@ -13,13 +13,15 @@ set -u
 
 usage() {
   cat <<'USAGE'
-Usage: audit.sh [--target DIR] [--policy PATH] [--harness NAME] [--knowledge-path PATH]... [--skip-mcp-verify]
+Usage: audit.sh [--target DIR] [--policy PATH] [--harness NAME] [--knowledge-path PATH]... [--scan-path PATH]...
+                [--skip-mcp-verify]
 
   --target DIR           fleet root (default: parent of this script if it lives in security/, else $PWD)
   --policy PATH          policy file (default: <target>/security/agent-policy.yaml)
   --harness NAME         claude-code | codex | gemini-cli | copilot-cli | openclaw | generic
                          (default: detected from <target>/security/adapters/)
   --knowledge-path PATH  trusted knowledge directory that sync scripts must not write (repeatable; C-H2)
+  --scan-path PATH       extra path (relative to the target) for the C-D3 extension scan (repeatable)
   --skip-mcp-verify      do not start MCP servers for the C-D4 definition-hash check
   -h, --help             this help
 
@@ -38,6 +40,8 @@ TMPD=$(mktemp -d "${TMPDIR:-/tmp}/asb-audit.XXXXXX") || exit 2
 trap 'rm -rf "$TMPD"' EXIT
 KNOW="$TMPD/knowledge"
 : > "$KNOW"
+SCAN_EXTRA="$TMPD/scan_extra"
+: > "$SCAN_EXTRA"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -45,6 +49,7 @@ while [ $# -gt 0 ]; do
     --policy) [ $# -ge 2 ] || { usage >&2; exit 2; }; POLICY=$2; shift ;;
     --harness) [ $# -ge 2 ] || { usage >&2; exit 2; }; HARNESS=$2; shift ;;
     --knowledge-path) [ $# -ge 2 ] || { usage >&2; exit 2; }; printf '%s\n' "$2" >> "$KNOW"; shift ;;
+    --scan-path) [ $# -ge 2 ] || { usage >&2; exit 2; }; printf '%s\n' "$2" >> "$SCAN_EXTRA"; shift ;;
     --skip-mcp-verify) SKIP_MCP=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "audit.sh: unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -124,9 +129,13 @@ for f in "$TARGET/.mcp.json" "$TARGET/.cursor/mcp.json" "$TARGET/.vscode/mcp.jso
   [ -f "$f" ] && MCP_CONFIGS+=("$f")
 done
 EXT_DIRS=()
-for p in .claude/skills .claude/agents .claude/plugins .codex .gemini .cursor .github/copilot skills; do
-  [ -d "$TARGET/$p" ] && EXT_DIRS+=("$p")
+# C-D3 scope: extension and agent-config locations, not the whole fleet tree.
+for p in .claude .codex .gemini .cursor .github/copilot skills AGENTS.md CLAUDE.md .mcp.json; do
+  [ -e "$TARGET/$p" ] && EXT_DIRS+=("$p")
 done
+while IFS= read -r p; do
+  [ -e "$TARGET/$p" ] && EXT_DIRS+=("$p")
+done < "$SCAN_EXTRA"
 POLICY_OK=0
 python3 "$TOOLS/_policy.py" validate "$POLICY" > "$TMPD/policy_validate" 2>&1 && POLICY_OK=1
 policy_check() { # ID DESC CHECK [ARGS...]
@@ -231,10 +240,10 @@ if [ ${#EXT_DIRS[@]} -gt 0 ]; then
   if (cd "$TARGET" && python3 "$TOOLS/scan-extension.py" --fail-on high ${BASELINE[@]+"${BASELINE[@]}"} "${EXT_DIRS[@]}") > "$TMPD/scan" 2>&1; then
     res PASS C-D3 "extension scanner clean at high severity" "$(tail -1 "$TMPD/scan")"
   else
-    res FAIL C-D3 "extension scanner clean at high severity" "$(tail -1 "$TMPD/scan"); run scan-extension.py to triage"
+    res FAIL C-D3 "extension scanner clean at high severity" "$(tail -1 "$TMPD/scan"); triage with tools/scan-extension.py, then record accepted findings from the fleet root with --write-baseline security/scan-baseline.txt"
   fi
 else
-  res SKIP C-D3 "extension scanner clean at high severity" "no extension directories under target"
+  res SKIP C-D3 "extension scanner clean at high severity" "no extension paths under target"
 fi
 
 # C-B4: listeners on non-loopback interfaces. FAIL only for agent children or processes under the target.

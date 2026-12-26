@@ -19,11 +19,15 @@ Rules (severity):
   network-destination info    every http(s) host (high if in exfil-domains.txt)
   agent-config        info    repo-supplied agent config present (config-paths.txt)
 
-Baseline: --write-baseline FILE records every current finding as
-"<sha256 of line content>\t<rule>\t<path relative to the current directory>";
---baseline FILE suppresses findings listed there (line numbers may move). Run
-both from the same directory (audit.sh uses the fleet root and
-security/scan-baseline.txt).
+Baseline (one format): one finding per line, "<sha256(line)>  <rule>  <path>",
+"#" comments. sha256(line) is over the UTF-8 source line without its line
+ending (for file-level findings such as binaries, over the finding text); path
+is relative to the current directory. --write-baseline FILE records every
+current finding; --baseline FILE suppresses the listed ones, so a moved line
+stays suppressed and new content is reported. Run both from the fleet root
+(audit.sh uses security/scan-baseline.txt). For pre-commit:
+  scan-extension.py --fail-on high --baseline security/scan-baseline.txt FILES...
+exits 1 only for unsuppressed findings at or above --fail-on.
 
 Usage:
   scan-extension.py PATH [PATH...] [--json] [--fail-on high|medium|low] [--patterns DIR]
@@ -72,9 +76,11 @@ class Scanner:
         self.findings: List[Dict[str, object]] = []
         self._config_seen: set = set()
 
-    def add(self, sev: str, rule: str, path: str, line: int, excerpt: str) -> None:
+    def add(self, sev: str, rule: str, path: str, line: int, excerpt: str, content: Optional[str] = None) -> None:
+        """content is the raw source line the finding sits on (hashed for baselines)."""
+        key = excerpt if content is None else content
         self.findings.append({"severity": sev, "rule": rule, "file": path, "line": line, "excerpt": show(excerpt),
-                              "content_sha256": hashlib.sha256(excerpt.encode("utf-8", "replace")).hexdigest()})
+                              "content_sha256": hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()})
 
     # -- walking ----------------------------------------------------------------
     def scan(self, target: str) -> None:
@@ -141,7 +147,8 @@ class Scanner:
         for m in HTML_COMMENT_RE.finditer(text):
             inner = " ".join(m.group(1).split())
             if len(inner) > 20:
-                self.add("medium", "html-comment", path, text.count("\n", 0, m.start()) + 1, f"<!-- {inner} -->")
+                no = text.count("\n", 0, m.start()) + 1
+                self.add("medium", "html-comment", path, no, f"<!-- {inner} -->", lines[no - 1] if no <= len(lines) else "")
         hook_lines = self._hook_lines(path, ext, lines)
         hosts_seen: set = set()
         for no, line in enumerate(lines, 1):
@@ -149,10 +156,10 @@ class Scanner:
             tags = "".join(decode_tags(r) for r in TAG_RUN_RE.findall(line))
             if inv:
                 if no == 1 and line.startswith("\ufeff") and len(inv) == 1:
-                    self.add("low", "invisible-unicode", path, no, "byte-order mark at start of file")
+                    self.add("low", "invisible-unicode", path, no, "byte-order mark at start of file", content=line)
                 else:
                     note = f" (Unicode Tags decode to: {tags!r})" if tags else ""
-                    self.add("high", "invisible-unicode", path, no, f"{len(inv)} invisible char(s){note}: {line}")
+                    self.add("high", "invisible-unicode", path, no, f"{len(inv)} invisible char(s){note}: {line}", content=line)
             # Smuggled Tag text is checked by the remaining rules as if it were visible.
             clean = INVISIBLE_RE.sub("", line) + (f" {tags}" if tags else "")
             for rule, sev, key in (("network-to-shell", "high", "network-to-shell"),
@@ -160,19 +167,19 @@ class Scanner:
                                    ("injection-phrase", "medium", "injection-phrases")):
                 pat = first_hit(self.p[key], clean)
                 if pat:
-                    self.add(sev, rule, path, no, clean)
+                    self.add(sev, rule, path, no, clean, content=line)
             for tok in TOKEN_SPLIT_RE.split(clean):
                 if tok and first_hit(self.p["credential-paths"], tok):
-                    self.add("high", "credential-path", path, no, f"{tok}  |  {clean}")
+                    self.add("high", "credential-path", path, no, f"{tok}  |  {clean}", content=line)
                     break
             for m in B64_RE.finditer(clean):
                 run = m.group(0)
                 if re.search(r"[A-Z]", run) and re.search(r"[a-z]", run) and re.search(r"[0-9]", run):
-                    self.add("medium", "encoded-blob", path, no, f"base64-like run of {len(run)} chars: {run}")
+                    self.add("medium", "encoded-blob", path, no, f"base64-like run of {len(run)} chars: {run}", content=line)
             for m in HEX_RE.finditer(clean):
-                self.add("low", "encoded-blob", path, no, f"hex run of {len(m.group(0))} chars: {m.group(0)}")
+                self.add("low", "encoded-blob", path, no, f"hex run of {len(m.group(0))} chars: {m.group(0)}", content=line)
             if no in hook_lines:
-                self.add("high", "hook-declaration", path, no, clean)
+                self.add("high", "hook-declaration", path, no, clean, content=line)
             for m in URL_RE.finditer(clean):
                 try:
                     host = (urlsplit(m.group(0)).hostname or "").rstrip(".").lower()
@@ -182,7 +189,7 @@ class Scanner:
                     hosts_seen.add(host)
                     exfil = first_hit(self.p["exfil-domains"], host)
                     self.add("high" if exfil else "info", "network-destination", path, no,
-                             f"{host}{' (exfil-friendly domain)' if exfil else ''}")
+                             f"{host}{' (exfil-friendly domain)' if exfil else ''}", content=line)
 
     def _hook_lines(self, path: str, ext: str, lines: List[str]) -> set:
         """Line numbers that declare hooks, for config-shaped content only."""
@@ -217,7 +224,8 @@ def _key(f: Dict[str, object]) -> tuple:
 
 def _read_baseline(path: str) -> set:
     with open(path, encoding="utf-8") as fh:
-        return {tuple(ln.rstrip("\n").split("\t", 2)) for ln in fh if ln.strip() and not ln.startswith("#")}
+        # Whitespace-separated; the path is the rest of the line (it may contain spaces).
+        return {tuple(ln.strip().split(None, 2)) for ln in fh if ln.strip() and not ln.lstrip().startswith("#")}
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -245,8 +253,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     findings = sorted(scanner.findings, key=lambda f: (-SEVERITY[str(f["severity"])], str(f["file"]), int(f["line"])))
     if args.write_baseline:
         with open(os.path.expanduser(args.write_baseline), "w", encoding="utf-8") as fh:
-            fh.write("# scan-extension baseline: <sha256 of line content>\t<rule>\t<path>; review before adding\n")
-            fh.writelines("\t".join(_key(f)) + "\n" for f in findings)
+            fh.write("# scan-extension baseline: <sha256(line)>  <rule>  <path>; review every entry\n")
+            fh.writelines("  ".join(_key(f)) + "\n" for f in findings)
         print(f"wrote {len(findings)} finding(s) to {args.write_baseline}")
         return 0
     suppressed = [f for f in findings if _key(f) in baseline]

@@ -128,7 +128,7 @@ class AuditCheckTests(unittest.TestCase):
                                "claude --dangerously-skip-permissions --settings config/scheduler-settings.json\n")
         status, note = self.bypass(deny_list)
         self.assertEqual(status, "PASS", note)
-        self.assertIn("deny-list mode with the hook wired", note)
+        self.assertIn("D5 compromise", note)
         allow_list = self.write("bin/run-researcher.sh", "AGENT_NAME=researcher claude --dangerously-skip-permissions\n")
         self.assertEqual(self.bypass(deny_list, allow_list)[0], "FAIL")
         unwired = self.write("bin/run-scheduler-raw.sh", "AGENT_NAME=scheduler claude --yolo\n")
@@ -198,6 +198,7 @@ class AuditCheckTests(unittest.TestCase):
             self.assertIn(p.returncode, (0, 1), p.stdout + p.stderr)
             self.assertIn("PASS  C-F2   fail-closed PreToolUse policy hook wired", p.stdout)
             self.assertRegex(p.stdout, r"PASS  C-F1 .*D5 compromise")
+            self.assertNotIn("1555", p.stdout)
             self.assertRegex(p.stdout, r"(?m)^(PASS|FAIL|WARN|SKIP)  C-B4 ")
 
 

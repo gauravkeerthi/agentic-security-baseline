@@ -269,12 +269,14 @@ class Policy:
         _check_keys_flat(raw, _TOP_KEYS, "policy")
         if raw.get("version") != 1 or isinstance(raw.get("version"), bool):
             raise PolicyError("policy: version must be 1")
-        for key in ("fleet_root", "stop_file", "audit_log"):
+        for key in ("stop_file", "audit_log"):
             if not isinstance(raw.get(key), str) or not raw[key]:
                 raise PolicyError(f"policy: {key} is required")
+        if raw.get("fleet_root") is not None and (not isinstance(raw["fleet_root"], str) or not raw["fleet_root"]):
+            raise PolicyError("policy: fleet_root must be a path")
         self.stop_files_extra = _str_list(raw.get("stop_files_extra"), "policy.stop_files_extra")
         self.raw = raw
-        self.fleet_root = os.path.realpath(expand(raw["fleet_root"], base=self.dir))
+        self.fleet_root = self._infer_fleet_root(raw.get("fleet_root"))
         self.pattern_paths: Dict[str, str] = {}
         self.patterns: Dict[str, List[Pattern[str]]] = {}
         pats = raw.get("patterns")
@@ -296,6 +298,20 @@ class Policy:
         self._agents: Dict[str, AgentConfig] = {}
         for name, block in self._blocks.items():
             self._agents[name] = self._resolve(name, block)
+
+    def _infer_fleet_root(self, configured: Optional[str]) -> str:
+        """AGENT_FLEET_ROOT if set; else the checkout containing the policy's
+        security/ dir, so worktrees and second checkouts resolve into their own
+        tree; else the yaml fleet_root (policy loaded from outside security/)."""
+        env = os.environ.get("AGENT_FLEET_ROOT")
+        if env:
+            return os.path.realpath(os.path.expanduser(env))
+        if os.path.basename(self.dir) == "security":
+            return os.path.dirname(self.dir)
+        if configured:
+            return os.path.realpath(expand(configured, base=self.dir))
+        raise PolicyError("policy: fleet_root is required when the policy is not inside a security/ directory "
+                          "(or set AGENT_FLEET_ROOT)")
 
     def _find_pattern_file(self, rel: str) -> str:
         """Absolute as given. Relative: the policy dir, fleet_root, the checkout

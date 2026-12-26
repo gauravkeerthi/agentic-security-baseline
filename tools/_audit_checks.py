@@ -333,7 +333,24 @@ def settings_refs(target: str, listfile: str) -> None:
                 print(ref)
 
 
+def _fail_closed_star_hook(settings_text: str) -> bool:
+    """True if a settings file wires a PreToolUse hook on '*' that blocks when it fails
+    (any command: the policy hook or an existing guard such as a legacy guard.py)."""
+    try:
+        data = json.loads(settings_text)
+    except ValueError:
+        return False
+    if not isinstance(data, dict):
+        return False
+    for matcher, h in _hook_cmds(data, "PreToolUse"):
+        if matcher in ("*", "", ".*") and ("exit 2" in str(h.get("command", "")) or h.get("onFailure") == "block"):
+            return True
+    return False
+
+
 def _ignore_globs(target: str) -> List[str]:
+    # Globs relative to the target, matched with fnmatch: "*" and "**" both cross "/",
+    # so "tests/fixtures/*" and "tests/**" cover any depth below.
     path = os.path.join(target, "security", "audit-ignore.txt")
     if not os.path.isfile(path):
         return []
@@ -361,7 +378,9 @@ def bypass(target: str, policy: str, pattern_file: str, listfile: str) -> Result
         hit = next(((no, ln) for no, ln in enumerate(text.splitlines(), 1) if first_hit(pats, ln)), None)
         if not hit:
             continue
-        refs = [_read(r) for r in _settings_refs(text, f, target)]
+        ref_paths = _settings_refs(text, f, target)
+        refs = [_read(r) for r in ref_paths]
+        guard = next((r for r, t in zip(ref_paths, refs) if _fail_closed_star_hook(t)), None)
         names = AGENT_REF_RE.findall(text) or [n for r in refs for n in AGENT_REF_RE.findall(r)]
         wired = "policy-hook.py" in text or any("policy-hook.py" in r for r in refs)
         mode = None
@@ -370,15 +389,17 @@ def bypass(target: str, policy: str, pattern_file: str, listfile: str) -> Result
                 mode = pol.agent(names[0]).mode
             except PolicyError:
                 mode = None
-        if wired and mode == "deny-list":
-            exempt.append(f"{_short(rel)} ({names[0]})")
+        if guard:
+            exempt.append(f"{_short(rel)} (fail-closed PreToolUse '*' hook in {_short(guard)})")
+        elif wired and mode == "deny-list":
+            exempt.append(f"{_short(rel)} ({names[0]}: deny-list mode with the policy hook)")
         else:
             failing.append(f"{_short(rel)}:{hit[0]}")
     note = f"{len(files) - ignored} files" + (f", {ignored} ignored via security/audit-ignore.txt" if ignored else "")
     if failing:
         return "FAIL", "bypass flags in: " + ", ".join(failing[:4]) + (f" (+{len(failing) - 4} more)" if len(failing) > 4 else "")
     if exempt:
-        note += "; exempt, deny-list mode with the hook wired (D5 compromise): " + ", ".join(exempt)
+        note += "; exempt, bypass flag behind a fail-closed hook (D5 compromise): " + ", ".join(exempt)
     return "PASS", note
 
 

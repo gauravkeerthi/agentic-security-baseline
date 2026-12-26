@@ -12,7 +12,11 @@
 # expressions matched against the full normalised path or the full command.
 
 version: 1
-fleet_root: ~/fleet                       # the checkout your agents run in
+# Optional. The hook infers the fleet root from where this file lives (the
+# directory that contains security/), so worktrees and second checkouts resolve
+# into their own tree; AGENT_FLEET_ROOT overrides. fleet_root is used only when
+# the policy is loaded from outside a security/ directory.
+fleet_root: ~/fleet
 
 # Hard stop. A file, outside the repo, that the hook checks before every call.
 # Create it to stop every agent on this host within one tool call.
