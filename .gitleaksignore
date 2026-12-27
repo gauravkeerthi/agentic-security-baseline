@@ -1,0 +1,3 @@
+# Test fixture: tests/test_secret_scan.py builds a token-shaped string at run time;
+# gitleaks matches the f-string text in the commit that introduced it.
+c76b4868416f7e9c0fc0bcf9a015521c03a846e0:tests/test_secret_scan.py:curl-auth-user:64
