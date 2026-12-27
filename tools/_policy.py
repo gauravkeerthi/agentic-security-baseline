@@ -164,6 +164,21 @@ def pattern_markers(path: str) -> Dict[str, set]:
     return out
 
 
+def load_named_patterns(path: str) -> List[Tuple[Pattern[str], str]]:
+    """Case-sensitive (pattern, name) pairs from "regex   # name" lines (secret-patterns.txt)."""
+    out = []
+    for lineno, raw in enumerate(open(path, encoding="utf-8").read().splitlines(), 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        m = _INLINE_COMMENT_RE.search(raw)
+        name = m.group(0).replace("#", " ").strip() if m else "secret"
+        try:
+            out.append((re.compile(_INLINE_COMMENT_RE.sub("", raw).strip()), name or "secret"))
+        except re.error as exc:
+            raise PolicyError(f"{path}:{lineno}: bad regex: {exc}") from exc
+    return out
+
+
 def load_patterns(path: str, flags: int = re.IGNORECASE) -> List[Pattern[str]]:
     """Compile a pattern file. Case-insensitive by default: over-matching a
     deny pattern is safe, and macOS file systems are case-insensitive."""

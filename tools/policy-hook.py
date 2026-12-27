@@ -57,6 +57,7 @@ from urllib.parse import urlsplit  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _gates  # noqa: E402
 import _policy  # noqa: E402
+import _send  # noqa: E402
 from _screening import Decision, ScreeningMixin, _deny, _resolve  # noqa: E402
 from _policy import AgentConfig, Policy, PolicyError, first_hit, load_patterns  # noqa: E402
 
@@ -126,6 +127,9 @@ class _Checker(ScreeningMixin):
         ext_file = os.path.join(pdir, "dangerous-extensions.txt")
         ext_file = ext_file if os.path.isfile(ext_file) else os.path.join(_policy.DEFAULT_PATTERNS_DIR, "dangerous-extensions.txt")
         self.dangerous_exts = [e.lower().lstrip(".") for e in _gates.read_list(ext_file)]
+        secret_file = os.path.join(pdir, "secret-patterns.txt")
+        self.secrets = _policy.load_named_patterns(
+            secret_file if os.path.isfile(secret_file) else os.path.join(_policy.DEFAULT_PATTERNS_DIR, "secret-patterns.txt"))
         cdir = os.path.dirname(pol.pattern_paths["credential_paths"])
         self.scanner_dir = cdir if all(os.path.isfile(os.path.join(cdir, f"{n}.txt")) for n in SCANNER_PATTERNS) \
             else _policy.DEFAULT_PATTERNS_DIR
@@ -277,7 +281,7 @@ class _Checker(ScreeningMixin):
             parts, host = None, ""
         if not parts or parts.scheme not in ("http", "https") or not host:
             return _deny(f"WebFetch with an unusable URL: {url!r}", "input")
-        d = self._g(self._url_send(url, False, "WebFetch"))
+        d = self._g(self._secret(url, "WebFetch URL")) or self._g(self._url_send(url, False, "WebFetch"))
         if d:
             return d
         return Decision("allow", f"WebFetch of {host} is a read", "read", cap_class="web_fetches")
@@ -308,6 +312,12 @@ class _Checker(ScreeningMixin):
             d = Decision("allow", f"{tool} allowed (deny-list mode)", "mcp_deny_list")
         if d.decision == "ask" and d.feature in self.suppressed:
             d = Decision("allow", f"{tool} is in mcp.allow", "mcp_allow", cap_class=sends)
+        text = _send.mcp_send_text(words, tin)
+        if tool in _gates.BROWSER_SCRIPT:
+            text = json.dumps(tin, sort_keys=True)
+        gated = self._g(self._secret(text, f"{name} input")) if text else None
+        if gated:
+            return gated
         reason = _gates.audience_reason(ac, tool, tin)
         gated = self._g(_deny(reason, "audience")) if reason else None
         if gated:

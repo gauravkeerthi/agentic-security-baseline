@@ -99,6 +99,11 @@ class ScreeningMixin:
         d = _deny(f"{reason}; the host is not in network.send_to", "send")
         return d if self.unattended else d.relabel(f"{d.reason} (a human must approve)", "ask")
 
+    def _secret(self, text: str, where: str) -> Optional[Decision]:
+        """A secret in an outbound payload denies in every mode; the reason names the family only."""
+        family = _send.secret_family(text, self.secrets)
+        return _deny(f"{where} contains a secret ({family}); secrets are never sent", "secret") if family else None
+
     def _download_verdict(self, out: str, ext: str) -> Decision:
         d = _deny(f"download of an executable type ({ext}): {out}; needs human approval "
                   "(or a prefix in the approved-downloads file)", "download")
@@ -340,9 +345,15 @@ class ScreeningMixin:
             reason = self._git_rules(eff)
             if reason and found(_deny(reason, "git")):
                 return _deny(reason, "git"), info
+        # secret_scan: what an HTTP client sends (URLs, bodies, headers), auth to send_to hosts exempt.
+        dests = _send.urls(argv)
+        if name in ("curl", "wget") or name in _send.HTTPIE:
+            exempt = bool(dests) and all(_send.host_allowed(_send.host_of(u), self.ac.send_to) for u in dests)
+            d = self._secret(_send.http_payload(eff, exempt), f"{name} request")
+            if found(d):
+                return d, info
         # send_guard: reading is free; bodies, non-read methods, data in URLs and raw channels need send_to.
         http_reason = _send.http_send(eff)
-        dests = _send.urls(argv)
         if http_reason:
             outside = [u for u in dests if not _send.host_allowed(_send.host_of(u), self.ac.send_to)]
             if outside or not dests:

@@ -148,6 +148,73 @@ def channel_send(eff: List[str]) -> Optional[Tuple[str, str]]:
     return None
 
 
+MAX_PAYLOAD = 256 * 1024
+AUTH_HEADER_RE = re.compile(r"^\s*(proxy-)?authorization\s*:", re.IGNORECASE)
+SEND_FIELD_RE = re.compile(r"message|body|content|description|text|comment|subject|title|html", re.IGNORECASE)
+
+
+def secret_family(text: str, patterns) -> Optional[str]:
+    """Name of the first secret family found in text (capped at 256 KB), or None."""
+    text = text[:MAX_PAYLOAD]
+    return next((name for pat, name in patterns if pat.search(text)), None)
+
+
+def http_payload(eff: List[str], auth_exempt: bool) -> str:
+    """Outbound text of an HTTP client command: URLs, body values and header values.
+    With auth_exempt (every destination is in send_to), Authorization headers and
+    -u/--user credentials are left out: that is normal API authentication."""
+    if not eff:
+        return ""
+    name, args = os.path.basename(eff[0]), eff[1:]
+    parts: List[str] = []
+    skip_next = False
+    for i, a in enumerate(args):
+        if skip_next:
+            skip_next = False
+            continue
+        nxt = args[i + 1] if i + 1 < len(args) else ""
+        if a in ("-H", "--header"):
+            skip_next = True
+            if not (auth_exempt and AUTH_HEADER_RE.match(nxt)):
+                parts.append(nxt)
+        elif a.startswith("--header="):
+            if not (auth_exempt and AUTH_HEADER_RE.match(a.split("=", 1)[1])):
+                parts.append(a.split("=", 1)[1])
+        elif a in ("-u", "--user", "-a", "--auth", "--password", "--http-password"):
+            skip_next = True
+            if not auth_exempt:
+                parts.append(nxt)
+        elif a.startswith(("-u", "--user=", "--password=", "--http-password=", "--auth=")) and not a.startswith("--url"):
+            if not auth_exempt:
+                parts.append(a)
+        elif name in HTTPIE and re.match(r"^[A-Za-z0-9-]+:(?!=)", a) and AUTH_HEADER_RE.match(a.replace(":", ": ", 1)):
+            if not auth_exempt:
+                parts.append(a)
+        else:
+            parts.append(a)
+    return " ".join(parts)
+
+
+def mcp_send_text(tool_words: List[str], tin) -> str:
+    """Text fields of an MCP send/create/update/post/reply/forward call, else empty."""
+    if not set(tool_words) & {"send", "create", "update", "post", "reply", "forward"}:
+        return ""
+    out: List[str] = []
+
+    def walk(obj, take: bool) -> None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                walk(v, take or bool(SEND_FIELD_RE.search(str(k))))
+        elif isinstance(obj, list):
+            for v in obj:
+                walk(v, take)
+        elif isinstance(obj, str) and take:
+            out.append(obj)
+
+    walk(tin, False)
+    return "\n".join(out)
+
+
 def _is_ssh_opt_value(args: List[str], i: int) -> bool:
     return i > 0 and args[i - 1] in ("-i", "-p", "-o", "-l", "-F", "-J", "-L", "-R", "-D", "-E", "-c", "-m", "-b", "-W")
 
