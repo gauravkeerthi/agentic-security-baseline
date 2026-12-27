@@ -1,28 +1,30 @@
-# Proxy adapter (optional): read-only web
+# Proxy adapter (optional): read freely, guard sends
 
-**Optional.** You only need this when the harness has no network allow list of its own, or when you want upload blocking for interactive agents that have the open web (`allowed_domains: ["*"]`). The harness sandbox's domain allow list (C-C1) and a filtering resolver (C-C2) come first.
+**Optional, and off by default** (`features.egress_proxy: off` in the policy; fleet launchers read it with `tools/feature.py egress_proxy`). The policy hook already guards what an agent sends through its tools and shell commands. The proxy is the only control that also sees what a **program the agent wrote and ran** sends, so it is recommended for unattended hosts.
 
-`readonly-web.py` is a [mitmproxy](https://mitmproxy.org) addon. It reads the same `security/agent-policy.yaml` through `tools/_policy.py`:
+`readonly-web.py` is a [mitmproxy](https://mitmproxy.org) addon. It reads the same `security/agent-policy.yaml` through `tools/_policy.py` and uses the hook's own send rules (`tools/_send.py`):
 
-- hosts in the agent's `network.allowed_domains` get full access (any method, bodies allowed);
-- hosts matching `patterns/exfil-domains.txt` are blocked entirely;
-- every other host is **read-only**: `GET` and `HEAD` only, URL length at most 2048 characters, no request body, no `multipart/form-data`;
-- every request is logged as one JSON line to `<audit dir>/proxy-<agent>.jsonl` (or `PROXY_LOG`), and the first request to a host each UTC day prints `NEW DOMAIN <host>`, which is what you review weekly.
-
-`"*"` in `allowed_domains` lists no host here, so an open-web agent gets a read-only web, not a fully open one.
+- **send_guard**: `GET` and `HEAD` go anywhere (reading is free). Other methods and request bodies go only to hosts in the agent's `network.send_to`. So does data smuggled in a URL: an over-long query, a long encoded query value, or any query to an exfil-service host. URLs over 2048 characters are blocked.
+- **secret_scan**: secret formats (`patterns/secret-patterns.txt`) in the URL or request body are blocked, even to `send_to` hosts.
+- **downloads**: a dangerous file type (`patterns/dangerous-extensions.txt`) by URL path or `Content-Disposition` file name is blocked unless the URL starts with a prefix in the approved-downloads file.
+- Each of the three honours the agent's `features:` state: `on` blocks, `off` skips, `monitor` lets the request through and logs `"would"`.
+- Hosts in `PROXY_IGNORE_HOSTS` (default `api.anthropic.com,*.anthropic.com`) pass through untouched, so the harness's own model traffic is never inspected.
+- Every decision is one JSON line in `<audit dir>/proxy-<agent>.jsonl` (or `PROXY_LOG`), tagged with its feature. The first request to a host each UTC day prints `NEW DOMAIN <host>`, which is what you review weekly.
 
 ## Requirements and trade-offs
 
-- **mitmproxy** must be installed for the proxy process only. It is not a dependency of the rest of the baseline; the tests import the addon without it. Pin and hash it like any other dependency.
-- **The agents' environment must trust the mitmproxy CA**, otherwise HTTPS requests fail or are not inspected. Install the CA only in the agent users' trust stores, never machine-wide for humans, and protect the CA key (it can impersonate any site to those users).
-- Requests that do not go through the proxy are not covered. Force it with the sandbox network settings, `HTTPS_PROXY`/`HTTP_PROXY` in the agent environment, and an OS firewall rule that allows only the proxy to reach the internet for the agent users.
-- GET requests can still carry data in the URL; the 2048-character cap limits that channel, it does not close it.
+- **mitmproxy** is needed for the proxy process only, not by the rest of the baseline; the tests import the addon without it. Pin and hash it like any other dependency.
+- **The agents' environment must trust the mitmproxy CA**, otherwise HTTPS fails or is not inspected. Trust it only in the agent users' environment (per-process CA bundle variables), never machine-wide for humans, and protect the CA key: it can impersonate any site to those users.
+- Traffic that does not go through the proxy is not covered. Point the agent at it with `HTTPS_PROXY`/`HTTP_PROXY`, and add an OS firewall rule that lets only the proxy reach the internet for the agent users.
+- `GET` requests can still carry a little data in the URL; the length and encoding limits narrow that channel without closing it.
 
 ## Run
 
 ```bash
 AGENT_NAME=researcher AGENT_POLICY="$PWD/security/agent-policy.yaml" \
-  mitmdump -s security/adapters/proxy/readonly-web.py --listen-host 127.0.0.1 --listen-port 8080
+  mitmdump -s security/adapters/proxy/readonly-web.py --listen-host 127.0.0.1 --listen-port 8899
 ```
 
-One proxy process per agent (or per agent user). Bind it to localhost (C-B4). Point the agent at it with `HTTPS_PROXY=http://127.0.0.1:8080` and the CA bundle variables your runtime uses (`NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `SSL_CERT_FILE`).
+One proxy per agent (or per agent user), bound to localhost (C-B4). In the agent's launcher set `HTTPS_PROXY=http://127.0.0.1:8899`, `HTTP_PROXY=http://127.0.0.1:8899`, `NO_PROXY=localhost,127.0.0.1`, and the CA bundle variables your runtimes read: `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`, plus `NODE_USE_ENV_PROXY=1` for Node.
+
+No installer script is shipped yet: whether to run the proxy fleet-wide is a deployment decision.
