@@ -15,6 +15,8 @@
 # bare hostname (lowercase, no port, no trailing dot). Anchor with
 # (^|\.)...$ so "evil-webhook.site.example.com" is not confused with the real
 # thing and subdomains are covered. "#" lines are comments.
+#
+# Switchboard: the whole file belongs to send_guard (features: in the policy).
 
 # --- request inspection / OAST -------------------------------------------------
 (^|\.)webhook\.site$

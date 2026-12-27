@@ -3,6 +3,8 @@
 # target. dangerous-commands.txt also denies them in agent shell commands.
 #
 # Format: one Python regex per line, searched case-insensitively.
+#
+# Switchboard: every line belongs to run_safety (the hook) unless tagged `# @feature`.
 --dangerously-skip-permissions
 --dangerously-bypass-approvals-and-sandbox
 --yolo\b

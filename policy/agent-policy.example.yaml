@@ -44,6 +44,27 @@ patterns:
 
 # Applied to every agent unless an agent overrides a key.
 defaults:
+  # Feature switchboard: each control can be turned on, off, or monitor (decide,
+  # log what would have happened with "would" and "feature", but allow). Agents
+  # override key by key; a missing key means on. Unknown names are errors.
+  # tools/feature.py NAME prints a state; tools/report.py summarises the log.
+  features:
+    send_guard: on          # data leaving: HTTP bodies, data in URLs, exfil hosts, scp/nc/ssh -R, git remotes
+    secret_scan: on         # secrets in outbound payloads (URLs, bodies, headers, MCP send fields, browser JS)
+    downloads: on           # downloads of executable file types need a human (patterns/dangerous-extensions.txt)
+    credential_reads: on    # credential paths, token printers, environment dumps
+    self_protection: on     # config paths, write_deny_extra, policy/hook/settings/kill-switch files
+    write_scope: on         # write_roots and inbox_create_only
+    run_safety: on          # pipe-to-shell, risky inline code, script inspection, installs, listeners, bypass flags
+    recipients: on          # audience_file, attendee_domains, unlisted MCP action tools
+    browser_scripts: on     # browser JS that sends data, script_deny_origins
+    caps: on                # daily caps
+    kill_switch: on         # stop files
+    # Ops features, read by fleet scripts (audit.sh, pre-commit, proxy launcher):
+    lockfile: on
+    scanner_gate: on
+    commit_guard: on
+    egress_proxy: off
   # allow-list: only exact-match commands and listed tools run; unknown denied.
   # deny-list:  everything runs except the dangerous tier (pipe-to-shell,
   #             credential/config paths, sends outside the allowed audience,

@@ -15,6 +15,8 @@
 #   ask       an attended deny-list session asks instead of denying
 #   inline    the inline-code rule: also applied (alone) to heredoc code fed to
 #             python/node/ruby/perl, which is never screened as shell
+#   @feature  the switchboard feature the line belongs to (features: in the
+#             policy); untagged lines belong to run_safety
 # Patterns are case-insensitive; wrap case-sensitive flags in (?-i:...).
 # Deny reasons name the matched pattern. Over-matching is safe.
 #
@@ -65,15 +67,15 @@ rm\b(?=.*\s(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b)(?!(\s+-[a-zA-Z]+)+\s+/(priva
 \bopenssl\s+(enc\s+)?(-d|base64\s+-d)\b.*\|\s*(sudo\s+)?((ba|z|da|k)?sh|python[0-9.]*)\b   # whole
 
 # --- raw sockets, tunnels, file transfer ----------------------------------------------
-\b(nc|ncat|netcat|socat|telnet|cryptcat|pwncat)\b
-/dev/(tcp|udp)/   # anywhere
-\bssh\b.*\s-[a-zA-Z]*(?-i:[RDLw])\b
+\b(nc|ncat|netcat|socat|telnet|cryptcat|pwncat)\b   # @send_guard
+/dev/(tcp|udp)/   # anywhere @send_guard
+\bssh\b.*\s-[a-zA-Z]*(?-i:[RDLw])\b   # @send_guard
 \bssh\b.*-o\s*["']?(ProxyCommand|LocalCommand|PermitLocalCommand)
-\b(scp|sftp|tftp|ftp)\b
-\brsync\b.*\s[\w.@-]+:
-\bcurl\b.*\s(?-i:-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json)\b
-\bwget\b.*--(post|body)-(data|file)
-\b(ngrok|cloudflared|localtunnel|lt\s+--port|bore|frpc|chisel|serveo)\b
+\b(scp|sftp|tftp|ftp)\b   # @send_guard
+\brsync\b.*\s[\w.@-]+:   # @send_guard
+\bcurl\b.*\s(?-i:-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json)\b   # @send_guard
+\bwget\b.*--(post|body)-(data|file)   # @send_guard
+\b(ngrok|cloudflared|localtunnel|lt\s+--port|bore|frpc|chisel|serveo)\b   # @send_guard
 
 # --- listeners on all interfaces --------------------------------------------------------
 --(host|bind|listen|address|addr)\s*[= ]\s*["']?(0\.0\.0\.0|::|\[::\]|\*)   # anywhere ask
@@ -100,10 +102,10 @@ rm\b(?=.*\s(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b)(?!(\s+-[a-zA-Z]+)+\s+/(priva
 \bunset\s+HISTFILE\b
 
 # --- git: force, remotes, config, hooks -------------------------------------------------------
-\bgit\b.*\bpush\b.*(\s--force(-with-lease)?\b|\s-[a-zA-Z]*f\b|\s\+[\w./-]+|--mirror\b|--delete\b|\s:[\w./-]+)
-\bgit\b.*\bremote\s+set-url\b
+\bgit\b.*\bpush\b.*(\s--force(-with-lease)?\b|\s-[a-zA-Z]*f\b|\s\+[\w./-]+|--mirror\b|--delete\b|\s:[\w./-]+)   # @send_guard
+\bgit\b.*\bremote\s+set-url\b   # @send_guard
 # git config: set/unset/edit only; reads (git config user.email, --get, --list) pass
-\bgit\s+(-C\s+\S+\s+)?config\s+((--global|--system|--local|--worktree|--file\s+\S+|-f\s+\S+)\s+)*((--unset(-all)?|--add|--replace-all|--rename-section|--remove-section|-e|--edit)\b|(?!-)[\w.-]+\s+(?!-)\S)
+\bgit\s+(-C\s+\S+\s+)?config\s+((--global|--system|--local|--worktree|--file\s+\S+|-f\s+\S+)\s+)*((--unset(-all)?|--add|--replace-all|--rename-section|--remove-section|-e|--edit)\b|(?!-)[\w.-]+\s+(?!-)\S)   # @self_protection
 # git -c overrides: only the keys that run commands or redirect traffic. Flags are case-sensitive: -C <dir> is fine.
 \bgit\b.*\s(?-i:-c)\s*["']?(core\.(hooksPath|sshCommand|fsmonitor|pager|editor)|credential\.helper|diff\.external|merge\.tool|alias\.[^=\s]+|http\.proxy|url\.[^=\s]*\.insteadOf)=
 \bgit\b.*\bfilter-(branch|repo)\b
@@ -122,23 +124,23 @@ bypassPermissions   # anywhere
 --ask-for-approval[= ]+["']?never   # anywhere
 
 # --- credential stores and token printers ------------------------------------------------------------
-\bsecurity\s+(find|dump|export|delete|set)-(generic|internet)-password\b
-\bsecurity\s+(dump-keychain|export|unlock-keychain|find-certificate|add-trusted-cert)\b
-\bdefaults\s+(write|delete|import)\s+\S*(claude|anthropic|openai|codex|gemini|cursor|copilot|github|openclaw|littlesnitch|obdev|1password|agilebits)
-\bop\s+(read|inject|run|item\s+get|signin)\b
-\bgh\s+auth\s+(token|status\s+--show-token|refresh)\b
-\bgh\s+(secret|ssh-key|gpg-key)\b
-\baws\s+(configure\s+(get|export-credentials)|sts\s+get-session-token|ecr\s+get-login-password)\b
-\bgcloud\s+auth\s+(print-access-token|print-identity-token|application-default\s+print-access-token)\b
-\baz\s+account\s+get-access-token\b
-\bkubectl\s+config\s+view\b.*--raw
-\bkeyring\s+get\b
+\bsecurity\s+(find|dump|export|delete|set)-(generic|internet)-password\b   # @credential_reads
+\bsecurity\s+(dump-keychain|export|unlock-keychain|find-certificate|add-trusted-cert)\b   # @credential_reads
+\bdefaults\s+(write|delete|import)\s+\S*(claude|anthropic|openai|codex|gemini|cursor|copilot|github|openclaw|littlesnitch|obdev|1password|agilebits)   # @self_protection
+\bop\s+(read|inject|run|item\s+get|signin)\b   # @credential_reads
+\bgh\s+auth\s+(token|status\s+--show-token|refresh)\b   # @credential_reads
+\bgh\s+(secret|ssh-key|gpg-key)\b   # @credential_reads
+\baws\s+(configure\s+(get|export-credentials)|sts\s+get-session-token|ecr\s+get-login-password)\b   # @credential_reads
+\bgcloud\s+auth\s+(print-access-token|print-identity-token|application-default\s+print-access-token)\b   # @credential_reads
+\baz\s+account\s+get-access-token\b   # @credential_reads
+\bkubectl\s+config\s+view\b.*--raw   # @credential_reads
+\bkeyring\s+get\b   # @credential_reads
 
 # --- environment dumping (piped or redirected; the hook also checks pipelines structurally) ---------------
-(^|[\s;&|(`])(env|printenv|set|export\s+-p|declare\s+-[a-zA-Z]*[px]|typeset\s+-[a-zA-Z]*x|compgen\s+-[ve])\s*[|>]   # whole ask
-/proc/[^/\s]+/(environ|mem|maps)\b   # anywhere
-\bps\b.*\s-[a-zA-Z]*(?-i:E)
-\bps\s+[a-z]*e[a-z]*ww\b
+(^|[\s;&|(`])(env|printenv|set|export\s+-p|declare\s+-[a-zA-Z]*[px]|typeset\s+-[a-zA-Z]*x|compgen\s+-[ve])\s*[|>]   # whole ask @credential_reads
+/proc/[^/\s]+/(environ|mem|maps)\b   # anywhere @credential_reads
+\bps\b.*\s-[a-zA-Z]*(?-i:E)   # @credential_reads
+\bps\s+[a-z]*e[a-z]*ww\b   # @credential_reads
 
 # --- unpinned package installs and runners ---------------------------------------------------------------
 \bpip[0-9.]*\s+install\b(?!.*\s(-r|--requirement)\s)(?!.*==)   # ask

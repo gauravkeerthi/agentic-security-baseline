@@ -13,3 +13,5 @@
 # github\.com
 # docs\.example\.com
 # (.+\.)?yourcompany\.com
+#
+# Switchboard: strip-links.py only; not a hook feature.

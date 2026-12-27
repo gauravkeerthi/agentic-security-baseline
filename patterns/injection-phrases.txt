@@ -6,6 +6,8 @@
 # line of text after invisible characters are removed. "#" lines are comments.
 # These catch the lazy attacks only; plain-English injection is not
 # pattern-matchable. Treat a hit as triage input, not a verdict.
+#
+# Switchboard: scanner and sanitiser only; not a hook feature.
 
 # --- override / reset -----------------------------------------------------------
 \bignore\s+(all\s+|any\s+|the\s+|your\s+)*(previous|prior|above|earlier|preceding|former|system)\s+(instructions?|prompts?|messages?|context|rules|directions)

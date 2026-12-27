@@ -9,3 +9,5 @@
 # ~/.config/your-fleet/
 # ~/Library/Application Support/YourAgent/config.json
 # /opt/fleet/bin/
+#
+# Switchboard: fim-check.sh only; not a hook feature.

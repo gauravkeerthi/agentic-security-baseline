@@ -39,10 +39,17 @@ CAP_CLASSES = ("writes", "sends", "pushes", "web_fetches")
 AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 MODES = ("allow-list", "deny-list")
+# Feature switchboard. Hook features gate rules in policy-hook.py; ops features
+# are read by fleet scripts (audit.sh, pre-commit, proxy launchers) via feature.py.
+FEATURES = ("send_guard", "secret_scan", "downloads", "credential_reads", "self_protection", "write_scope",
+            "run_safety", "recipients", "browser_scripts", "caps", "kill_switch")
+OPS_FEATURES = ("lockfile", "scanner_gate", "commit_guard", "egress_proxy")
+FEATURE_STATES = ("on", "off", "monitor")
+FEATURE_DEFAULTS = dict({f: "on" for f in FEATURES + OPS_FEATURES}, egress_proxy="off")
 FALLBACK_PROFILE = "paired"  # profile used for agent names not listed under agents:
 _TOP_KEYS = {"version", "fleet_root", "stop_file", "stop_files_extra", "audit_log", "patterns", "defaults", "agents"}
 _PROFILE_KEYS = {"mode", "tools_allow", "tools_deny", "write_roots", "write_deny_extra", "inbox_create_only", "shell",
-                 "network", "mcp", "ask", "caps", "inspect", "browser", "audience_file", "attendee_domains"}
+                 "network", "mcp", "ask", "caps", "inspect", "browser", "audience_file", "attendee_domains", "features"}
 _AGENT_KEYS = _PROFILE_KEYS | set(LEGS) | {"description", "human_gate_for_actions", "approval_dir"}
 _SUB_KEYS = {
     "shell": {"allow", "block_metacharacters"},  # block_metacharacters: deprecated no-op (segment screening)
@@ -51,7 +58,20 @@ _SUB_KEYS = {
     "caps": set(CAP_CLASSES),
     "inspect": {"scripts", "downloads", "reviewer_command"},
     "browser": {"profile", "origins_file", "first_use", "script_deny_origins"},
+    "features": set(FEATURES + OPS_FEATURES),
 }
+
+
+def feature_states(block: Any, where: str) -> Dict[str, str]:
+    """Normalise a features block: YAML on/off arrive as booleans; unknown names were
+    already rejected by the key check; anything but on/off/monitor is an error."""
+    out: Dict[str, str] = {}
+    for name, value in (block or {}).items():
+        state = {True: "on", False: "off"}.get(value, value) if isinstance(value, bool) else value
+        if state not in FEATURE_STATES:
+            raise PolicyError(f"{where}.features.{name} must be on, off or monitor")
+        out[str(name)] = state
+    return out
 
 
 class PolicyError(Exception):
@@ -134,7 +154,11 @@ def pattern_markers(path: str) -> Dict[str, set]:
             m = _INLINE_COMMENT_RE.search(ln.rstrip("\n"))
             pat = _INLINE_COMMENT_RE.sub("", ln.rstrip("\n")).strip()
             words = set(m.group(0).replace("#", " ").lower().split()) if m else set()
-            out[pat] = words & MARKERS
+            tags = {w for w in words if w.startswith("@")}
+            unknown = {t[1:] for t in tags} - set(FEATURES)
+            if unknown:
+                raise PolicyError(f"{path}: unknown feature tag(s) {sorted(unknown)} on {pat[:40]}")
+            out[pat] = (words & MARKERS) | tags
     return out
 
 
@@ -252,6 +276,7 @@ class AgentConfig:
     audience_file: Optional[str]
     attendee_domains: List[str]
     inbox_create_only: List[str]
+    features: Dict[str, str]
     raw: Dict[str, Any]
 
     @property
@@ -272,7 +297,7 @@ class AgentConfig:
             "browser": {"origins_file": self.origins_file, "first_use": self.first_use,
                         "script_deny_origins": self.script_deny_origins},
             "audience_file": self.audience_file, "attendee_domains": self.attendee_domains,
-            "inbox_create_only": self.inbox_create_only,
+            "inbox_create_only": self.inbox_create_only, "features": self.features,
         }
 
 
@@ -443,8 +468,17 @@ class Policy:
             script_deny_origins=[d.lower() for d in _str_list(browser.get("script_deny_origins"), f"{where}.browser.script_deny_origins")],
             audience_file=expand(cfg["audience_file"], name, self.fleet_root) if cfg.get("audience_file") else None,
             attendee_domains=[d.lower().lstrip("@") for d in _str_list(cfg.get("attendee_domains"), f"{where}.attendee_domains")],
-            inbox_create_only=_roots("inbox_create_only"), raw=cfg,
+            inbox_create_only=_roots("inbox_create_only"),
+            features=dict(FEATURE_DEFAULTS, **feature_states(cfg.get("features"), where)), raw=cfg,
         )
+
+    def feature_state(self, name: str, agent: Optional[str] = None) -> str:
+        """State of a feature for an agent, or fleet-wide (defaults) when agent is None."""
+        if name not in FEATURE_DEFAULTS:
+            raise PolicyError(f"unknown feature {name!r}")
+        if agent:
+            return self.agent(agent).features[name]
+        return dict(FEATURE_DEFAULTS, **feature_states(self.defaults.get("features"), "policy.defaults"))[name]
 
     @property
     def defined_agents(self) -> List[str]:

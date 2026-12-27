@@ -5,6 +5,8 @@
 # Format: one Python regex per line, searched case-insensitively per line.
 # Piping into an interpreter that runs a -c/-e program or a script file is data
 # processing, not execution of the fetched content, so those forms are excluded.
+#
+# Switchboard: every line belongs to run_safety unless tagged `# @feature`.
 \b(curl|wget|fetch)\b[^\n]*\|\s*(sudo\s+)?(ba|z|da|k|fi)?sh\b(?!\s+(-[a-zA-Z]*c\b|[\w./-]+\.(ba|z)?sh\b))
 \b(curl|wget|fetch)\b[^\n]*\|\s*(sudo\s+)?(python[0-9.]*|perl|ruby|node|php)\b(?!\s+(-[a-zA-Z]*[ceEm]\b|[\w./-]+\.(py|js|mjs|cjs|pl|rb|php)\b))
 \bwget\b[^\n]*-O\s*-[^\n]*\|
