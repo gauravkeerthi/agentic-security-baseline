@@ -510,6 +510,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                unattended=True if args.unattended else None, dry_run=args.explain)
     _emit(d)
     if args.explain:
+        try:
+            for w in sorted(set(_policy.load_policy(resolve_policy_path(args.policy)).warnings)):
+                print(f"warning:  {w}", file=sys.stderr)
+        except PolicyError:
+            pass
         feature = d.extra.get("feature", d.feature)
         print(f"decision: {d.decision}\nfeature:  {feature}\nrule:     {d.rule}\nreason:   {d.reason}\n"
               f"matched:  {d.detail or '-'}", file=sys.stderr)

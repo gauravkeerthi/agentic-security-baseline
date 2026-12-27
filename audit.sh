@@ -152,6 +152,7 @@ echo "target:  $TARGET"
 echo "policy:  $POLICY"
 echo "harness: $HARNESS"
 echo "user:    $(id -un)"
+grep '^warning:' "$TMPD/policy_validate" 2>/dev/null | sed 's/^/policy  /'
 echo
 echo "== Tier 0 =="
 TIER=0
