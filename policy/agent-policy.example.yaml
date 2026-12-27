@@ -73,15 +73,16 @@ defaults:
   # Inspect-then-allow for scripts, downloads and installs.
   inspect:
     scripts: true          # scan unknown scripts before first execution; locked ones skip
-    downloads: true        # block exfil-service hosts and executable file types; log the rest
+    downloads: true        # deprecated: the downloads feature (features:) governs downloads now
     reviewer_command: ""   # optional: a command that reads a downloaded/third-party script on
                            # stdin and exits non-zero to block (e.g. a small reviewer model)
   # Browser automation (Chrome extensions, Playwright on a persistent profile).
+  # Navigation is a read and is always allowed. Scripts that send data (fetch,
+  # XMLHttpRequest, sendBeacon, WebSocket, form submits) run only when the tab's
+  # origin is in send_to. (first_use and origins_file are no longer used.)
   browser:
     profile: agents        # dedicated browser profile; never the operator's personal one
-    origins_file: security/browser-origins-{agent}.txt   # approved origins, one per line
-    first_use: ask         # ask once on a new origin (interactive); deny when unattended
-    script_deny_origins:   # script execution always denied here, approval or not
+    script_deny_origins:   # script execution always denied here
       - login.microsoftonline.com
       - accounts.google.com
       - vault.bitwarden.com
@@ -113,9 +114,14 @@ defaults:
     # Deny commands that pipe network output into an interpreter, that write
     # to config paths, or that bind a listener. Always on.
   network:
-    # Hostnames this agent may reach. Mirrored into the harness sandbox by the
-    # adapter. Empty means no egress. Use exact hosts; wildcards are holes.
-    allowed_domains: []
+    # Reading is free: any host can be fetched or browsed. send_to names the
+    # hosts that may RECEIVE data from this agent (HTTP bodies and non-read
+    # methods, data in URLs, uploads, scp/rsync/nc, ssh forwarding, browser
+    # scripts that send). Exact hosts or "*.domain"; ["*"] means anywhere and is
+    # only allowed without sensitive access and external actions, or with a
+    # human gate. Empty: every send asks (attended) or is denied (unattended).
+    # (allowed_domains is the deprecated name of this key.)
+    send_to: []
     # Hosts exempted from the exfil-domains list for this agent (exact hosts),
     # e.g. a webhook endpoint you own on a listed service.
     exfil_exceptions: []
@@ -160,7 +166,7 @@ agents:
     tools_allow: [Read, Glob, Grep, WebFetch, WebSearch, Write, Edit]
     write_roots: [agents/researcher/workspace, shared/staging]
     network:
-      allowed_domains: ["*"]           # permitted ONLY because the other two legs are false
+      send_to: []                      # reads are free; this agent sends nothing
     shell:
       allow:
         - '^git (status|log|diff)( [\w./@:=-]+)*$'
@@ -179,7 +185,7 @@ agents:
         tickets: [getIssue, searchIssues]
         mail: [list-messages, get-message, create-draft]
     network:
-      allowed_domains: [api.example-tickets.com, graph.microsoft.com]
+      send_to: [api.example-tickets.com, graph.microsoft.com]
 
   publisher:
     description: Acts only on human-approved artifacts.
@@ -210,7 +216,7 @@ agents:
       allow:
         chat: [list-chats, list-chat-messages]
     network:
-      allowed_domains: []
+      send_to: []
     caps: {writes: 200}
 
   # Fallback for interactive agents not listed above; {agent} expands to the runtime name.
@@ -220,8 +226,8 @@ agents:
     untrusted_input: true
     sensitive_access: true
     external_actions: true
-    human_gate_for_actions: true    # the human in the session; also permits allowed_domains ["*"]
+    human_gate_for_actions: true    # the human in the session; would also permit send_to ["*"]
     tools_allow: [Read, Glob, Grep, Write, Edit, Bash, WebFetch, WebSearch]
     write_roots: ["agents/{agent}", shared/staging]
     network:
-      allowed_domains: ["*"]
+      send_to: []                   # sends ask the human in the session; list hosts to stop asking

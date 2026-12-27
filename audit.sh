@@ -261,7 +261,7 @@ echo
 echo "== Tier 1 =="
 TIER=1
 policy_check C-A1 "every agent declares three legs; none holds all three ungated" policy-legs
-policy_check C-C1 "no exfil-friendly domains or partial wildcards in allow lists" policy-domains
+policy_check C-C1 "no exfil-service hosts in send_to lists" policy-domains
 if feature_off egress_proxy; then skip_off C-C1 "egress proxy enforces send_to" egress_proxy
 else res SKIP C-C1 "egress proxy enforces send_to" "check the proxy (adapters/proxy) is running for each agent by hand"; fi
 case "$HARNESS" in

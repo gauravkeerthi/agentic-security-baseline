@@ -112,7 +112,7 @@ agents:
     tools_allow: [Read, Glob, Grep, WebFetch, WebSearch, Write, Edit]
     write_roots: [agents/researcher/workspace, shared/staging]
     network:
-      allowed_domains: ["*"]           # permitted ONLY because the other two legs are false
+      send_to: []                      # fixture: reads are free; this agent sends nothing
     shell:
       allow:
         - '^git (status|log|diff)( [\w./@:=-]+)*$'

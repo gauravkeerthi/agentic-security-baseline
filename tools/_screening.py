@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional
 
 import _inspect
+import _send
 import _shell
 from _policy import first_hit
 
@@ -40,7 +41,7 @@ RULE_FEATURE = {
     "control_chars": "run_safety", "dangerous_command": "run_safety",
     "git": "send_guard", "exfil_domain": "send_guard", "network": "send_guard", "send": "send_guard",
     "download": "downloads", "secret": "secret_scan", "audience": "recipients", "mcp_action": "recipients",
-    "browser_script": "browser_scripts", "browser_origin": "browser_scripts",
+    "browser_script": "browser_scripts", "browser_origin": "browser_scripts", "browser_send": "browser_scripts",
 }
 
 
@@ -91,6 +92,23 @@ class ScreeningMixin:
         if d.decision == "deny" and self.attended_dl:
             return d.relabel(f"{d.reason} (a human must approve)", "ask")
         return d
+
+    def _send_verdict(self, reason: str) -> Decision:
+        """A send to a host not in send_to: ask a human when attended, deny when unattended."""
+        d = _deny(f"{reason}; the host is not in network.send_to", "send")
+        return d if self.unattended else d.relabel(f"{d.reason} (a human must approve)", "ask")
+
+    def _url_send(self, url: str, has_body: bool, what: str) -> Optional[Decision]:
+        """Send verdict for data carried by a URL: smuggled in a read, or any query/body to an exfil host."""
+        host = _send.host_of(url)
+        if _send.host_allowed(host, self.ac.send_to):
+            return None
+        issue = _send.url_data_issue(url)
+        if issue:
+            return self._send_verdict(f"{what} URL to {host} carries data ({issue})")
+        if self._exfil(host) and (has_body or _send.has_query(url)):
+            return self._send_verdict(f"{what} sends a query or body to the exfil-service host {host}")
+        return None
 
     def _unparseable(self, why: str) -> Decision:
         return self._soft(_deny(f"unparseable: {why}", "unparseable"))
@@ -309,9 +327,25 @@ class ScreeningMixin:
             reason = self._git_rules(eff)
             if reason and found(_deny(reason, "git")):
                 return _deny(reason, "git"), info
-        for host in _inspect.url_hosts(argv):
-            if self._exfil(host) and found(_deny(f"URL host {host} is an exfil-friendly service", "exfil_domain")):
-                return _deny(f"URL host {host} is an exfil-friendly service", "exfil_domain"), info
+        # send_guard: reading is free; bodies, non-read methods, data in URLs and raw channels need send_to.
+        http_reason = _send.http_send(eff)
+        dests = _send.urls(argv)
+        if http_reason:
+            outside = [u for u in dests if not _send.host_allowed(_send.host_of(u), self.ac.send_to)]
+            if outside or not dests:
+                host = _send.host_of(outside[0]) if outside else "an unknown host"
+                d = self._send_verdict(f"{http_reason} to {host}")
+                if found(d):
+                    return d, info
+        for url in dests:
+            d = self._url_send(url, bool(http_reason), name or "command")
+            if found(d):
+                return d, info
+        channel = _send.channel_send(eff)
+        if channel and not _send.host_allowed(channel[1], self.ac.send_to):
+            d = self._send_verdict(f"{channel[0]} to {channel[1] or 'an unknown host'}")
+            if found(d):
+                return d, info
         out = _inspect.download_output(eff) if name in ("curl", "wget") else None
         if out:
             if self.ac.inspect_downloads and _inspect.executable_download(out):
@@ -331,22 +365,26 @@ class ScreeningMixin:
         """Ask list, then the agent's mode, then script inspection."""
         ac, eff, name, notes = self.ac, info["eff"], info["name"], list(info["notes"])
         pushes = "pushes" if name == "git" and "push" in eff[1:] else None
-        if info["asks"]:
-            return info["asks"][0]
-        for entry in ac.ask:
-            if self._ask_hit(eff or seg.argv, entry):
-                feature = "send_guard" if entry.split()[0] == "git" else "run_safety"
-                d = self._g(Decision("ask", f"'{entry}' always routes to a human", "ask", cap_class=pushes, feature=feature))
-                if d:
-                    return d
-        rule = "deny_list"
-        if not self.deny_list:
+        entry = next((e for e in ac.ask if self._ask_hit(eff or seg.argv, e)), None)
+        if not self.deny_list and not entry:
+            # Allow-list first: a derived ask (send, credential) must never let an unlisted command
+            # through. Entries in the policy's ask list are explicit and still route to a human.
             wrapper_ok = bool(info["inner"]) and name in _shell.SHELLS | {"eval"} and all(
                 r.decision == "allow" for r in info["inner"])
             cands = [seg.text] + ([raw] if raw else [])
-            match = next((p for p in ac.shell_allow for c in cands if p.fullmatch(c)), None)
-            if not wrapper_ok and not match:
+            if not wrapper_ok and not any(p.fullmatch(c) for p in ac.shell_allow for c in cands):
                 return _deny("no shell.allow rule matches exactly", "shell_allow")
+        if info["asks"]:
+            return info["asks"][0]
+        if entry:
+            feature = "send_guard" if entry.split()[0] == "git" else "run_safety"
+            d = self._g(Decision("ask", f"'{entry}' always routes to a human", "ask", cap_class=pushes, feature=feature))
+            if d:
+                return d
+            if not self.deny_list and not any(p.fullmatch(c) for p in ac.shell_allow for c in [seg.text] + ([raw] if raw else [])):
+                return _deny("no shell.allow rule matches exactly", "shell_allow")
+        rule = "deny_list"
+        if not self.deny_list:
             for target in info["writes"]:
                 if not self._under(_resolve(target, self.cwd), self.roots):
                     d = self._g(_deny(f"writes outside write_roots: {target}", "write_roots"))

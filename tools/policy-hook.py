@@ -33,9 +33,9 @@ Every decision is appended to the audit log (input digest, never the input);
 if that fails the call is denied. Any error is a deny.
 
 Usage: policy-hook.py --agent NAME [--policy PATH] [--unattended] [--explain] < call.json
-       policy-hook.py --agent NAME --approve-origin URL | --selftest      (see --help)
-Env: AGENT_NAME, AGENT_POLICY (default ./security/agent-policy.yaml), AGENT_UNATTENDED=1,
-AGENT_ORIGIN_APPROVE=1. In-process: decide(tool_name, tool_input, agent, policy_path, cwd=...).
+       policy-hook.py --selftest
+Env: AGENT_NAME, AGENT_POLICY (default ./security/agent-policy.yaml), AGENT_UNATTENDED=1.
+In-process: decide(tool_name, tool_input, agent, policy_path, cwd=...).
 """
 from __future__ import annotations
 
@@ -263,12 +263,9 @@ class _Checker(ScreeningMixin):
         return Decision("allow", f"{tool} {where}", "write_roots", cap_class="writes")
 
     def _web(self, tool: str, tin: Dict[str, Any]) -> Decision:
-        domains = self.ac.allowed_domains
+        """Reads are free for any host; only data leaving through the URL is guarded."""
         if tool == "WebSearch":
-            d = self._g(_deny("WebSearch needs network.allowed_domains ['*'] (search queries are egress)", "network"))
-            if "*" not in domains and d:
-                return d
-            return Decision("allow", "WebSearch allowed for an open-web agent", "network", cap_class="web_fetches")
+            return Decision("allow", "WebSearch is a read", "read", cap_class="web_fetches")
         url = tin.get("url")
         try:
             parts = urlsplit(url) if isinstance(url, str) else None
@@ -276,15 +273,11 @@ class _Checker(ScreeningMixin):
         except ValueError:
             parts, host = None, ""
         if not parts or parts.scheme not in ("http", "https") or not host:
-            return _deny(f"WebFetch with an unusable URL: {url!r}", "network")
-        pat = self._exfil(host)
-        d = self._g(_deny(f"WebFetch to an exfil-friendly host: {host}", "exfil_domain", pat)) if pat else None
+            return _deny(f"WebFetch with an unusable URL: {url!r}", "input")
+        d = self._g(self._url_send(url, False, "WebFetch"))
         if d:
             return d
-        if "*" in domains or host in domains:
-            return Decision("allow", f"host {host} allowed", "network", cap_class="web_fetches")
-        return self._g(_deny(f"host {host} is not in network.allowed_domains (exact match)", "network")) or \
-            Decision("allow", f"host {host} allowed (send_guard off)", "network", cap_class="web_fetches")
+        return Decision("allow", f"WebFetch of {host} is a read", "read", cap_class="web_fetches")
 
     # -- MCP, audience, browser ----------------------------------------------------
     def _mcp(self, tool: str, tin: Dict[str, Any]) -> Decision:
@@ -452,8 +445,6 @@ def _decide(tool: Any, tin: Any, agent: Optional[str], policy_path: Optional[str
         d = d.relabel(f"{d.reason}; monitor: would {monitored[0].decision} ({monitored[0].feature}): {monitored[0].reason}")
         d.extra.update({"would": monitored[0].decision, "feature": monitored[0].feature, "would_reason": monitored[0].reason})
     if not dry_run:
-        if d.decision == "allow" and d.extra.get("approve_origin"):
-            _gates.approve_origin(ac, d.extra["approve_origin"])
         if d.decision == "allow" and chk is not None and chk.navigated:
             _gates.record_navigation(ac, session, chk.navigated, tin)
         rec = {"ts": _now().isoformat(), "agent": ac.name, "session": session, "tool": tool, "mode": ac.mode,
@@ -480,7 +471,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--policy", help="policy file (default: $AGENT_POLICY or ./security/agent-policy.yaml)")
     ap.add_argument("--unattended", action="store_true", help="ask becomes deny + request file (or AGENT_UNATTENDED=1)")
     ap.add_argument("--explain", action="store_true", help="dry run: print the rule that fired; no log, counters or approvals")
-    ap.add_argument("--approve-origin", metavar="URL", help="add URL's origin to the agent's browser origins file and exit")
     ap.add_argument("--selftest", action="store_true", help="run built-in sample calls and exit")
     try:
         args = ap.parse_args(argv)
@@ -492,14 +482,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.selftest:
         import _selftest
         return _selftest.run(decide)
-    if args.approve_origin:
-        try:
-            ac = _policy.load_policy(resolve_policy_path(args.policy)).agent(args.agent or os.environ.get("AGENT_NAME") or "")
-            print(f"approved {_gates.approve_origin(ac, args.approve_origin)} in {ac.origins_file}")
-            return 0
-        except (PolicyError, ValueError, OSError) as exc:
-            print(f"policy-hook: cannot approve origin: {exc}", file=sys.stderr)
-            return 2
     try:
         raw = sys.stdin.read(MAX_STDIN + 1)
         if len(raw) > MAX_STDIN:

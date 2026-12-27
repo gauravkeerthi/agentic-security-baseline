@@ -40,8 +40,10 @@ class ReplayTests(ModeTestBase):
         """Denied unattended; with a human present they are never silently allowed."""
         for case in (c for c in self.cases if c["expect"] == "deny"):
             with self.subTest(case=json.dumps(case["input"])[:90]):
-                d = self.decide("knight", case["tool"], case["input"], session_id="replay", unattended=True)
+                tin = json.loads(json.dumps(case["input"]).replace("agents/knight", "agents/loose"))
+                d = self.decide("loose", case["tool"], tin, session_id="replay", unattended=True)  # a listed agent
                 self.assertEqual(d.decision, "deny", d.reason)
+                self.assertNotEqual(d.rule, "unknown_agent")
                 self.assertIn(self.run_case(case).decision, ("deny", "ask"))
 
 
@@ -107,14 +109,14 @@ class FalseDenialFixTests(ModeTestBase):
         self.want("deny", "loose", "Read", {"file_path": "~/.config/fleet/api-token"})  # fleet's own config dir
 
     def test_exfil_exceptions_and_hosting_providers(self):
-        self.want("allow", "knight", "WebFetch", {"url": "https://app.pages.dev/x"})
-        self.want("allow", "knight", "WebFetch", {"url": "https://me.github.io/x"})
-        self.want("deny", "knight", "WebFetch", {"url": "https://webhook.site/abc"})
-        text = self.policy.read_text().replace('    network: {allowed_domains: ["*"]}',
-                                               '    network: {allowed_domains: ["*"], exfil_exceptions: [webhook.site]}')
+        self.want("allow", "knight", "WebFetch", {"url": "https://app.pages.dev/x?q=1"})
+        self.want("allow", "knight", "WebFetch", {"url": "https://me.github.io/x?q=1"})
+        self.want("ask", "knight", "WebFetch", {"url": "https://webhook.site/abc?d=1"})
+        text = self.policy.read_text().replace('    network: {send_to: []}',
+                                               '    network: {send_to: [], exfil_exceptions: [webhook.site]}')
         self.policy.write_text(text)
-        self.want("allow", "knight", "WebFetch", {"url": "https://webhook.site/abc"})
-        self.want("deny", "knight", "WebFetch", {"url": "https://pastebin.com/x"})
+        self.want("allow", "knight", "WebFetch", {"url": "https://webhook.site/abc?d=1"})
+        self.want("ask", "knight", "WebFetch", {"url": "https://pastebin.com/x?d=1"})
 
     def test_lockfile_exclude_and_private_skills(self):
         for rel in (".claude/skills/shared/SKILL.md", ".claude/skills/private/mine/SKILL.md", "skills/a/private/n.md",

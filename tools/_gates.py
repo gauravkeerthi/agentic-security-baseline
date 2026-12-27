@@ -15,6 +15,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from _policy import AgentConfig
+from _send import host_allowed
 
 AUDIENCE_FIELDS = {"chatId", "chat_id", "to", "recipients", "members"}
 # Only calls that send or change something are audience-gated; reads with a chatId are not.
@@ -25,6 +26,9 @@ INLINE_COMMENT_RE = re.compile(r"\s+#.*$")
 BROWSER_PREFIXES = ("mcp__claude-in-chrome__", "mcp__playwright__")
 BROWSER_NAV = {"mcp__claude-in-chrome__navigate", "mcp__playwright__browser_navigate"}
 BROWSER_SCRIPT = {"mcp__claude-in-chrome__javascript_tool", "mcp__playwright__browser_evaluate"}
+# JavaScript that moves data off the page.
+SEND_JS_RE = re.compile(r"\bfetch\s*\(|XMLHttpRequest|sendBeacon|\bWebSocket\b|\.submit\s*\(|form\.action"
+                        r"|\.src\s*=\s*[^;]*\?", re.IGNORECASE)
 
 # (decision, reason, rule, extra audit fields, origin navigated to or None)
 GateResult = Tuple[str, str, str, Dict[str, Any], Optional[str]]
@@ -139,12 +143,9 @@ def session_file(ac: AgentConfig, session: str) -> str:
     return os.path.join(ac.audit_dir, f"browser-{ac.name}-{sid}.json")
 
 
-def approved(ac: AgentConfig) -> set:
-    f = ac.origins_file
-    return {o for o in (origin(x) for x in read_list(f)) if o} if os.path.isfile(f) else set()
-
-
 def browser(ac: AgentConfig, tool: str, tin: Dict[str, Any], session: str, unattended: bool) -> GateResult:
+    """Navigation is a read (always allowed, tab origin recorded). Scripts: never on
+    script_deny_origins; scripts that send data only when the tab origin is in send_to."""
     if tool in BROWSER_SCRIPT:
         org = origin(tin.get("url"))
         if org is None:
@@ -159,30 +160,19 @@ def browser(ac: AgentConfig, tool: str, tin: Dict[str, Any], session: str, unatt
         host = urlsplit(org).hostname or ""
         if host in ac.script_deny_origins:
             return "deny", f"script execution is always denied on {host}", "browser_script", {}, None
-        if org not in approved(ac):
-            return "deny", f"script execution on unapproved origin {org}", "browser_script", {}, None
         body = next((tin[k] for k in ("text", "function", "script", "code", "expression") if k in tin), tin)
-        digest = hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()
-        return "allow", f"script on approved origin {org}", "browser_script", {"script_sha256": digest}, None
+        text = body if isinstance(body, str) else json.dumps(body, sort_keys=True)
+        extra = {"script_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+        if SEND_JS_RE.search(text) and not host_allowed(host, ac.send_to):
+            reason = f"browser script on {org} sends data, and {host} is not in network.send_to"
+            if unattended:
+                return "deny", reason, "browser_send", extra, None
+            return "ask", reason + " (a human must approve)", "browser_send", extra, None
+        return "allow", f"script on {org}", "browser_script", extra, None
     org = origin(tin.get("url"))
     if org is None:
         return "deny", f"browser navigation to an unusable URL: {tin.get('url')!r}", "browser_origin", {}, None
-    if org in approved(ac):
-        return "allow", f"origin {org} approved", "browser_origin", {}, org
-    if os.environ.get("AGENT_ORIGIN_APPROVE") == "1":
-        return ("allow", f"origin {org} approved now (AGENT_ORIGIN_APPROVE)", "browser_origin",
-                {"approve_origin": org}, org)
-    if ac.first_use == "deny" or unattended:
-        return "deny", f"origin {org} is not approved (first use; add it to {ac.origins_file})", "browser_origin", {}, org
-    return "ask", f"first use of origin {org}; approving adds it to {ac.origins_file}", "browser_origin", {}, org
-
-
-def approve_origin(ac: AgentConfig, url: str) -> str:
-    org = origin(url)
-    if org is None:
-        raise ValueError(f"not an http(s) URL: {url!r}")
-    append_line(ac.origins_file, org)
-    return org
+    return "allow", f"navigation to {org} is a read", "browser_origin", {}, org
 
 
 def record_navigation(ac: AgentConfig, session: str, org: str, tin: Dict[str, Any]) -> None:
