@@ -124,3 +124,4 @@
 #glob: **/security/browser-origins*.txt
 (^|/)security/browser-origins[^/]*\.txt$
 (^|/)security/staff-chats\.txt$
+(^|/)security/approved-downloads\.txt$

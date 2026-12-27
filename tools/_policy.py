@@ -49,7 +49,8 @@ FEATURE_DEFAULTS = dict({f: "on" for f in FEATURES + OPS_FEATURES}, egress_proxy
 FALLBACK_PROFILE = "paired"  # profile used for agent names not listed under agents:
 _TOP_KEYS = {"version", "fleet_root", "stop_file", "stop_files_extra", "audit_log", "patterns", "defaults", "agents"}
 _PROFILE_KEYS = {"mode", "tools_allow", "tools_deny", "write_roots", "write_deny_extra", "inbox_create_only", "shell",
-                 "network", "mcp", "ask", "caps", "inspect", "browser", "audience_file", "attendee_domains", "features"}
+                 "network", "mcp", "ask", "caps", "inspect", "browser", "audience_file", "attendee_domains", "features",
+                 "downloads"}
 _AGENT_KEYS = _PROFILE_KEYS | set(LEGS) | {"description", "human_gate_for_actions", "approval_dir"}
 _SUB_KEYS = {
     "shell": {"allow", "block_metacharacters"},  # block_metacharacters: deprecated no-op (segment screening)
@@ -59,6 +60,7 @@ _SUB_KEYS = {
     "inspect": {"scripts", "downloads", "reviewer_command"},
     "browser": {"profile", "origins_file", "first_use", "script_deny_origins"},
     "features": set(FEATURES + OPS_FEATURES),
+    "downloads": {"approved_file"},
 }
 
 
@@ -277,6 +279,7 @@ class AgentConfig:
     attendee_domains: List[str]
     inbox_create_only: List[str]
     features: Dict[str, str]
+    approved_downloads: str  # human-maintained URL prefixes allowed for dangerous-extension downloads
     raw: Dict[str, Any]
 
     @property
@@ -495,7 +498,10 @@ class Policy:
             audience_file=expand(cfg["audience_file"], name, self.fleet_root) if cfg.get("audience_file") else None,
             attendee_domains=[d.lower().lstrip("@") for d in _str_list(cfg.get("attendee_domains"), f"{where}.attendee_domains")],
             inbox_create_only=_roots("inbox_create_only"),
-            features=dict(FEATURE_DEFAULTS, **feature_states(cfg.get("features"), where)), raw=cfg,
+            features=dict(FEATURE_DEFAULTS, **feature_states(cfg.get("features"), where)),
+            approved_downloads=expand((cfg.get("downloads") or {}).get("approved_file") or "security/approved-downloads.txt",
+                                      name, self.fleet_root),
+            raw=cfg,
         )
 
     def feature_state(self, name: str, agent: Optional[str] = None) -> str:

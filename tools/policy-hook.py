@@ -103,7 +103,7 @@ class _Checker(ScreeningMixin):
         self.deny_list = ac.mode == "deny-list"
         # The audit log file and the files the hook writes next to it, never the whole log dir.
         protected = [pol.path, ac.audit_log, os.path.join(ac.audit_dir, "requests"), ac.origins_file,
-                     *ac.stop_files, *pol.pattern_paths.values()]
+                     ac.approved_downloads, *ac.stop_files, *pol.pattern_paths.values()]
         self.hook_files = [os.path.join(os.path.realpath(ac.audit_dir), g) for g in ("counters-*.json", "browser-*.json")]
         self.protected = [os.path.realpath(p) for p in protected + ([ac.audience_file] if ac.audience_file else [])]
         self.send_words = [e for e in ac.ask + list(pol.defaults.get("ask") or []) if " " not in e]
@@ -123,6 +123,9 @@ class _Checker(ScreeningMixin):
         self.rules += [(p, set(), "network-to-shell", "run_safety") for p in self.extra["network-to-shell"]]
         self.rules += [(p, {"anywhere"}, "bypass-flags", "run_safety") for p in self.extra["bypass-flags"]]
         self.attended_dl = self.deny_list and not unattended
+        ext_file = os.path.join(pdir, "dangerous-extensions.txt")
+        ext_file = ext_file if os.path.isfile(ext_file) else os.path.join(_policy.DEFAULT_PATTERNS_DIR, "dangerous-extensions.txt")
+        self.dangerous_exts = [e.lower().lstrip(".") for e in _gates.read_list(ext_file)]
         cdir = os.path.dirname(pol.pattern_paths["credential_paths"])
         self.scanner_dir = cdir if all(os.path.isfile(os.path.join(cdir, f"{n}.txt")) for n in SCANNER_PATTERNS) \
             else _policy.DEFAULT_PATTERNS_DIR

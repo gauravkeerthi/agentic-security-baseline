@@ -11,6 +11,7 @@ import shlex
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Optional
 
+import _gates
 import _inspect
 import _send
 import _shell
@@ -97,6 +98,18 @@ class ScreeningMixin:
         """A send to a host not in send_to: ask a human when attended, deny when unattended."""
         d = _deny(f"{reason}; the host is not in network.send_to", "send")
         return d if self.unattended else d.relabel(f"{d.reason} (a human must approve)", "ask")
+
+    def _download_verdict(self, out: str, ext: str) -> Decision:
+        d = _deny(f"download of an executable type ({ext}): {out}; needs human approval "
+                  "(or a prefix in the approved-downloads file)", "download")
+        return d if self.unattended else d.relabel(d.reason, "ask")
+
+    def _approved_download(self, url: str) -> bool:
+        path = self.ac.approved_downloads
+        try:
+            return any(url.startswith(p) for p in _gates.read_list(path)) if url and os.path.isfile(path) else False
+        except OSError:
+            return False
 
     def _url_send(self, url: str, has_body: bool, what: str) -> Optional[Decision]:
         """Send verdict for data carried by a URL: smuggled in a read, or any query/body to an exfil host."""
@@ -346,17 +359,21 @@ class ScreeningMixin:
             d = self._send_verdict(f"{channel[0]} to {channel[1] or 'an unknown host'}")
             if found(d):
                 return d, info
-        out = _inspect.download_output(eff) if name in ("curl", "wget") else None
-        if out:
-            if self.ac.inspect_downloads and _inspect.executable_download(out):
-                d = _deny(f"download of an executable file type: {out}", "download")
+        for out, url in _inspect.downloads(eff, seg.redirects):
+            everything = out == "(all release assets)"
+            ext = "unknown types" if everything else _inspect.dangerous_extension(out, url, self.dangerous_exts)
+            if ext and not self._approved_download(url):
+                d = self._download_verdict(out, ext)
                 if found(d):
                     return d, info
+            if everything:
+                continue
             hit = self._protected_hit(out, cred=False)
             d = _deny(f"download writes a protected path: {out}", "protected_path", hit) if hit else None
             if found(d):
                 return d, info
-            writes.append(out)
+            if out not in writes:
+                writes.append(out)
             info["notes"].append(f"download to {out}")
         info["writes"] = writes
         return None, info

