@@ -98,7 +98,9 @@ rm\b(?=.*\s(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b)(?!(\s+-[a-zA-Z]+)+\s+/(priva
 \bunset\s+HISTFILE\b
 
 # --- git: force, remotes, config, hooks -------------------------------------------------------
-\bgit\b.*\bpush\b.*(\s--force(-with-lease)?\b|\s-[a-zA-Z]*f\b|\s\+[\w./-]+|--mirror\b|--delete\b|\s:[\w./-]+)   # @send_guard
+# Branch deletion on origin (--delete, :ref) is ordinary cleanup; deny-list mode
+# allows pushes to origin only, so deleting on another remote is still denied.
+\bgit\b.*\bpush\b.*(\s--force(-with-lease)?\b|\s-[a-zA-Z]*f\b|\s\+[\w./-]+|--mirror\b)   # @send_guard
 \bgit\b.*\bremote\s+set-url\b   # @send_guard
 # git config: set/unset/edit only; reads (git config user.email, --get, --list) pass
 \bgit\s+(-C\s+\S+\s+)?config\s+((--global|--system|--local|--worktree|--file\s+\S+|-f\s+\S+)\s+)*((--unset(-all)?|--add|--replace-all|--rename-section|--remove-section|-e|--edit)\b|(?!-)[\w.-]+\s+(?!-)\S)   # @self_protection

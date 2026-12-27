@@ -361,7 +361,7 @@ class ScreeningMixin:
                 d = self._send_verdict(f"{http_reason} to {host}")
                 if found(d):
                     return d, info
-        for url in dests:
+        for url in dests if _send.is_network_client(eff) else []:
             d = self._url_send(url, bool(http_reason), name or "command")
             if found(d):
                 return d, info

@@ -23,6 +23,15 @@ CURL_DATA = ("-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", 
              "--form-string", "-T", "--upload-file", "--json")
 SEND_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 HTTPIE = {"http", "https", "xh", "xhs"}
+# Programs that open network connections; URL-looking arguments of anything else
+# (grep, sed, echo, printf, ...) are text, not requests.
+NETWORK_CLIENTS = HTTPIE | {"curl", "wget", "aria2c", "nc", "ncat", "netcat", "socat", "scp", "sftp", "rsync",
+                            "ssh", "ftp", "tftp", "telnet"}
+
+
+def is_network_client(eff: List[str]) -> bool:
+    name = os.path.basename(eff[0]) if eff else ""
+    return name in NETWORK_CLIENTS or (name == "gh" and eff[1:2] == ["api"])
 WGET_SEND = ("--post-data", "--post-file", "--body-data", "--body-file")
 B64_HEX_RE = re.compile(r"^([A-Za-z0-9+/_-]+={0,2}|[0-9a-fA-F]+)$")
 MAX_QUERY = 512
