@@ -30,7 +30,7 @@ agents:
     write_roots: [work]
     shell:
       allow: ['git status', 'ls( -[a-z]+)?( [\\w./-]+)?', 'grep [\\w.-]+']
-    network: {{allowed_domains: [docs.example.com]}}
+    network: {{send_to: [docs.example.com]}}
     mcp: {{allow: {{mail: [list-messages, send-draft]}}}}
   loose:
     mode: deny-list

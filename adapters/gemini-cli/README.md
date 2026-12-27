@@ -24,10 +24,10 @@ Gemini CLI has no general pre-tool hook. Its policy engine matches tool calls ag
 | 900 | deny | `write_file` / `replace` on any config or credential path; `mcp.deny` tools |
 | 850 | ask_user | shell commands and MCP tools matching the `ask` list |
 | 800 | deny | shell commands matching `patterns/dangerous-commands.txt` |
-| 750 | deny | `web_fetch` naming an exfil-friendly host |
+| 750 | deny | `web_fetch` sending a query to an exfil-service host (a plain read is allowed) |
 | 700 | deny | read tools on credential paths |
 | 600 | deny | shell metacharacters (allow-list mode) |
 | 500 | allow | `tools_allow`, writes under `write_roots`, exact shell allow regexes, allowed hosts, exact MCP tool names (allow-list mode) |
 | 1 | deny / allow | everything else: deny in allow-list mode, allow in deny-list mode |
 
-Known gaps against the hook: Gemini cannot screen compound commands segment by segment, so allow-list agents keep a blanket metacharacter deny and deny-list agents rely on the regex rules against the whole command; inspect-then-allow, audience and browser-origin rules are hook-only; `argsPattern` is case-sensitive (the hook's patterns are not); allow regexes that contain metacharacters never win; daily caps, the stop file and the audit log are not expressible (use the proxy log and a launcher-level stop file check); `web_fetch` takes a prompt that can contain several URLs, so an allowed host anywhere in it satisfies the allow rule. The proxy remains the egress control.
+Known gaps against the hook: Gemini cannot screen compound commands segment by segment, so allow-list agents keep a blanket metacharacter deny and deny-list agents rely on the regex rules against the whole command; inspect-then-allow, audience and browser-origin rules are hook-only; `argsPattern` is case-sensitive (the hook's patterns are not); allow regexes that contain metacharacters never win; daily caps, the stop file and the audit log are not expressible (use the proxy log and a launcher-level stop file check); reads are free (`web_fetch` and search are allowed for every host); request bodies, data in URLs, secrets and dangerous downloads are hook-only or proxy-only checks; `web_fetch` takes a prompt that can contain several URLs, so an excepted host anywhere in it satisfies the exception. The proxy remains the egress control for what a self-written program sends.

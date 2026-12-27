@@ -146,10 +146,12 @@ class AdapterTests(unittest.TestCase):
         cmd = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         self.assertIn("policy-hook.py", cmd)
         self.assertTrue(cmd.endswith("|| exit 2"))
-        self.assertIn("WebFetch(domain:graph.microsoft.com)", s["permissions"]["allow"])
+        self.assertIn("WebFetch", s["permissions"]["allow"])  # reads are free; nothing domain-gated
+        self.assertIn("WebSearch", s["permissions"]["allow"])
+        self.assertFalse(any(a.startswith("WebFetch(domain:") for a in s["permissions"]["allow"] + s["permissions"]["deny"]))
         self.assertIn("Read(~/.ssh/**)", s["permissions"]["deny"])
         self.assertEqual(s["permissions"]["defaultMode"], "dontAsk")
-        self.assertEqual(s["sandbox"]["network"]["allowedDomains"], ["api.example-tickets.com", "graph.microsoft.com"])
+        self.assertNotIn("network", s["sandbox"])
         for f in ("settings.fragment.json", "managed-settings.fragment.json"):
             json.loads((support.ADAPTERS / "claude-code" / f).read_text())
 

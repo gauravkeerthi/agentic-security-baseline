@@ -6,7 +6,7 @@ Files:
 
 | File | Purpose |
 |---|---|
-| `settings.fragment.json` | project-level template: PreToolUse hook on `*`, SessionStart verify, Read/Edit deny lists, `WebFetch(domain:*)` deny, sandbox block |
+| `settings.fragment.json` | project-level template: PreToolUse hook on `*`, SessionStart verify, WebFetch/WebSearch allowed, Read/Edit deny lists, sandbox block |
 | `managed-settings.fragment.json` | machine-level template: `disableBypassPermissionsMode`, managed-only hooks, permission rules and MCP servers, empty marketplace allow list, the hook itself |
 | `gen-settings.py` | generates per-agent settings from `security/agent-policy.yaml` |
 
@@ -24,11 +24,12 @@ Verify every key against the current Claude Code settings reference before deplo
 
 2. **Merge** the output into the agent's `.claude/settings.json` by hand and review the diff. The installer never edits harness config. If you prefer the static template, copy `settings.fragment.json` and replace `REPLACE_AGENT_NAME`.
 
-3. **Egress.** `settings.fragment.json` denies `WebFetch(domain:*)`, which is "no egress". Claude Code evaluates deny before allow, so a per-domain `WebFetch(domain:host)` allow can never override that deny: remove the wildcard deny when you add allows. `gen-settings.py` handles this for you (it emits a blanket `WebFetch` deny only when the agent's `allowed_domains` is empty). Mirror the same list into your proxy (C-C1); the harness list is the second layer, not the first.
+3. **Reads and sends.** Reading is free: WebFetch and WebSearch are allowed for every host, and no domain list is mirrored into Claude Code. What leaves is guarded by the policy hook (`send_guard` and `secret_scan` against `network.send_to`) and, optionally, by the proxy (`adapters/proxy`). If your Claude Code version blocks all sandboxed network access when `sandbox.network.allowedDomains` is unset, set it to `["*"]` (unverified against every release); the hook and the proxy remain the send controls.
 
 4. **Fail closed.** The hook command ends in `|| exit 2`. Claude Code treats exit 2 as "block" and any other non-zero exit as a non-blocking error, so without `|| exit 2` a missing `python3` or a crash would let the call through. The entries also carry `"onFailure": "block"`; if your Claude Code version rejects that key, delete it. `|| exit 2` already gives block semantics for crashes. It does not cover a hook **timeout**; keep the hook fast (it is about 50 ms) and keep `timeout` generous.
 
-5. **Managed tier (recommended for any host running unattended agents).** Copy `managed-settings.fragment.json` into the managed settings file (`/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `/etc/claude-code/managed-settings.json` on Linux), owned by root and not writable by agent users. Replace `/ABSOLUTE/FLEET/ROOT`.
+5. **Managed tier (recommended for any host running unattended agents).**
+   **Warning:** the managed fragment disables bypass mode and honours only managed hooks. That breaks agents that run with a bypass flag plus their own guard (for example `--dangerously-skip-permissions` with a project-level guard hook): the flag is refused and the project hook is ignored. Move such guards into the managed file, or switch those agents to a mode the managed tier allows, before installing it. Copy `managed-settings.fragment.json` into the managed settings file (`/Library/Application Support/ClaudeCode/managed-settings.json` on macOS, `/etc/claude-code/managed-settings.json` on Linux), owned by root and not writable by agent users. Replace `/ABSOLUTE/FLEET/ROOT`.
    - `allowManagedHooksOnly: true` means project and user hooks are ignored, so the policy hook **must** be in the managed file. The managed hook has no `--agent`: it reads `AGENT_NAME` from the environment, which your launcher sets per agent. With `AGENT_NAME` unset the hook denies everything, including interactive human sessions on that host. Give humans their own profile in the policy, or keep humans off agent hosts.
    - `permissions.disableBypassPermissionsMode: "disable"` blocks `--dangerously-skip-permissions` and `bypassPermissions` mode (C-F1). It sits under `permissions` in the settings schema this was written against.
    - `strictKnownMarketplaces: []` allows no plugin marketplaces. Add reviewed ones explicitly, and set `autoUpdate: false` on each (C-D2).
@@ -50,5 +51,5 @@ Verify every key against the current Claude Code settings reference before deplo
 ## What the generated settings contain
 
 - `permissions.deny`: `Read(...)` for every `#glob:` hint in `patterns/credential-paths.txt` and `Edit(...)` for every hint in `patterns/config-paths.txt`. The regexes in those files are what the hook enforces; the globs are a coarser second layer. When you add a regex, add a hint.
-- `permissions.allow`: `WebFetch(domain:host)` per `network.allowed_domains` entry (or `WebFetch` for an open-web agent) and exact `mcp__server__tool` names from `mcp.allow`.
-- `sandbox.network.allowedDomains`: mirrored from the policy.
+- `permissions.allow`: `WebFetch` and `WebSearch` (reads are free) and exact `mcp__server__tool` names from `mcp.allow`.
+- No network list: `network.send_to` names hosts that may receive data, which the hook enforces; it is not a read allow list.

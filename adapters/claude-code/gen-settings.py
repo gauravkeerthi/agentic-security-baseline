@@ -4,17 +4,16 @@
 Emits a settings JSON with:
   - hooks.PreToolUse  -> tools/policy-hook.py --agent NAME (fail closed: "|| exit 2")
   - hooks.SessionStart -> lockfile.py verify and mcp-defs-hash.py verify
-  - permissions.allow -> WebFetch(domain:host) per allowed domain, exact MCP tool names
+  - permissions.allow -> WebFetch and WebSearch (reading is free), exact MCP tool names
   - permissions.deny  -> Read(...) from the credential pattern file's "#glob:" hints,
-                         Edit(...) from the config pattern file's hints, and
-                         WebFetch entirely when the agent has no egress
-  - sandbox           -> enabled, required, no unsandboxed escape, network.allowedDomains
-                         mirrored from the policy
+                         Edit(...) from the config pattern file's hints
+  - sandbox           -> enabled, required, no unsandboxed escape, write and credential denies
 
-Claude Code evaluates deny before allow, so this generator never emits the
-blanket "WebFetch(domain:*)" deny next to per-domain allows; it denies
-WebFetch outright only when allowed_domains is empty. Merge the output into
-.claude/settings.json (or managed-settings.json) by hand and review the diff.
+Reads are not host-gated any more, so nothing is mirrored into WebFetch domain
+rules or sandbox.network.allowedDomains. Sends are guarded by the policy hook
+(send_guard, against network.send_to) and optionally by the proxy. Merge the
+output into .claude/settings.json (or managed-settings.json) by hand and
+review the diff.
 
 Usage: gen-settings.py --agent NAME [--policy PATH] [--unattended] [--hook-root DIR] [--out PATH]
 Exit: 0 ok, 2 policy or usage error.
@@ -47,16 +46,10 @@ def build(policy_path: str, agent: str, unattended: bool, hook_root: str) -> dic
             f'{" --unattended" if unattended else ""} || exit 2')
     start = (f'cd "{hook_root}" && python3 security/tools/lockfile.py verify && '
              f'{{ [ ! -f security/mcp-defs.lock.json ] || python3 security/tools/mcp-defs-hash.py verify; }} || exit 2')
-    allow = []
-    if "*" in ac.allowed_domains:
-        allow.append("WebFetch")
-    else:
-        allow += [f"WebFetch(domain:{d})" for d in ac.allowed_domains]
+    allow = ["WebFetch", "WebSearch"]  # reads are free; the hook guards what leaves
     allow += [f"mcp__{s}__{t}" for s, tools in sorted(ac.mcp_allow.items()) for t in tools]
     deny = [_glob_rule("Read", g) for g in load_glob_hints(pol.pattern_paths["credential_paths"])]
     deny += [_glob_rule("Edit", g) for g in load_glob_hints(pol.pattern_paths["config_paths"])]
-    if not ac.allowed_domains:
-        deny.append("WebFetch")
     permissions = {"allow": allow, "deny": deny}
     if unattended:
         permissions["defaultMode"] = "dontAsk"
@@ -75,7 +68,6 @@ def build(policy_path: str, agent: str, unattended: bool, hook_root: str) -> dic
                 "denyWrite": [".git", "security", ".claude", ".mcp.json"],
                 "denyRead": [g for g in load_glob_hints(pol.pattern_paths["credential_paths"]) if g.startswith("~/")],
             },
-            "network": {"allowedDomains": ac.allowed_domains},
         },
     }
 

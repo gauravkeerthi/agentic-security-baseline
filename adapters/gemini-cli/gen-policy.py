@@ -8,7 +8,7 @@ deny-by-default rule set that approximates policy-hook.py:
   priority 900  deny      write_file / replace on config or credential paths; mcp.deny tools
   priority 850  ask_user  shell commands and MCP tools matching the ask list
   priority 800  deny      shell commands matching dangerous_commands
-  priority 750  deny      web_fetch naming an exfil-friendly host
+  priority 750  deny      web_fetch sending a query to an exfil-service host
   priority 700  deny      read tools on credential paths
   priority 600  deny      shell metacharacters (allow-list mode; Gemini cannot screen
                           segments the way the hook does)
@@ -26,7 +26,9 @@ Differences from the hook, all in the documented direction:
     the JSON-encoded arguments; our patterns are case-insensitive in the hook.
   - shell allow regexes containing metacharacters never win (metachar deny is
     higher priority); per-day caps and the stop file are not expressible.
-  - web_fetch takes a prompt that may contain several URLs; an allowed host
+  - reads are free (web_fetch and google_web_search are allowed for every host);
+    data-in-URL, request bodies and secrets are hook/proxy-only checks.
+  - web_fetch takes a prompt that may contain several URLs; an excepted host
     anywhere in it satisfies the allow rule. Keep the hook or a proxy as the
     egress control.
 Keep the hook-based adapters' guarantees in mind: this file is a second-best.
@@ -139,7 +141,7 @@ def build(policy_path: str, agent: str) -> List[Dict]:
         rules.append(rule("web_fetch", "allow", 760, rf"https?://{re.escape(host)}(?=[/:?\"\s]|$)", "exfil exception"))
     for p in pol.patterns["exfil_domains"]:
         host_rx = anchors_to_json(p.pattern).replace('(?<=")', "").replace('(?=")', "")
-        rules.append(rule("web_fetch", "deny", 750, rf"https?://(?:[^/\"\s]*\.)?{host_rx}(?=[/:?\"\s]|$)", "exfil domain"))
+        rules.append(rule("web_fetch", "deny", 750, rf"https?://(?:[^/\"\s]*\.)?{host_rx}[^\"\s]*\?", "exfil host with a query"))
     for rx in cred:
         for t in READ_TOOLS:
             rules.append(rule(t, "deny", 700, f"{PATH_KEY}(?=[^\"]*{anchors_to_json(rx)})", "credential path"))
@@ -153,16 +155,7 @@ def build(policy_path: str, agent: str) -> List[Dict]:
                 for root in ac.write_roots:
                     root_rx = re.escape(root).replace(r"\*", '[^/"]*').replace(r"\?", '[^/"]')
                     rules.append(rule(t, "allow", 500, f"{PATH_KEY}{root_rx}/", "write root"))
-            elif t == "web_fetch":
-                if "*" in ac.allowed_domains:
-                    rules.append(rule(t, "allow", 500))
-                for d in ac.allowed_domains:
-                    if d != "*":
-                        rules.append(rule(t, "allow", 500, rf"https?://{re.escape(d)}(?=[/:?\"\s]|$)", "allowed domain"))
-            elif t == "google_web_search":
-                if "*" in ac.allowed_domains:
-                    rules.append(rule(t, "allow", 500))
-            else:
+            else:  # includes web_fetch and google_web_search: reading is free
                 rules.append(rule(t, "allow", 500))
     for p in ac.shell_allow:
         rules.append(rule("run_shell_command", "allow", 500, CMD_KEY + outer_body(p.pattern) + '"', "exact command"))

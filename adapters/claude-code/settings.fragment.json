@@ -26,6 +26,10 @@
     ]
   },
   "permissions": {
+    "allow": [
+      "WebFetch",
+      "WebSearch"
+    ],
     "deny": [
       "Read(~/.ssh/**)",
       "Read(~/.gnupg/**)",
@@ -89,7 +93,7 @@
       "Edit(**/security/patterns/**)",
       "Edit(**/security/adapters/**)",
       "Edit(**/security/*.lock.json)",
-      "WebFetch(domain:*)"
+      "Edit(**/security/browser-origins*.txt)"
     ]
   },
   "sandbox": {
@@ -124,9 +128,6 @@
         "~/.openclaw/credentials/**",
         "~/Library/Keychains/**"
       ]
-    },
-    "network": {
-      "allowedDomains": []
     }
   }
 }

@@ -76,6 +76,10 @@ defaults:
     downloads: true        # deprecated: the downloads feature (features:) governs downloads now
     reviewer_command: ""   # optional: a command that reads a downloaded/third-party script on
                            # stdin and exits non-zero to block (e.g. a small reviewer model)
+  # Downloads of dangerous file types (patterns/dangerous-extensions.txt) need a
+  # human unless the URL starts with a prefix in this human-maintained file.
+  downloads:
+    approved_file: security/approved-downloads.txt
   # Browser automation (Chrome extensions, Playwright on a persistent profile).
   # Navigation is a read and is always allowed. Scripts that send data (fetch,
   # XMLHttpRequest, sendBeacon, WebSocket, form submits) run only when the tab's

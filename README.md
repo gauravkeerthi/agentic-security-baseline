@@ -27,7 +27,7 @@ It works with Claude Code, OpenAI Codex CLI, Gemini CLI, GitHub Copilot CLI, Gro
 
 1. **Partition.** No agent session holds all three of: untrusted input, sensitive access, external actions. Readers hand off; actors act only on approved artifacts; the scheduler gets the fewest tools.
 2. **Gate deterministically.** No permission-bypass flags on hosts with credentials. Every unattended agent runs behind a fail-closed pre-tool hook that encodes its profile. Irreversible actions always route to a human, invoked by the hook, not the model.
-3. **Deny egress by default.** A proxy with per-agent allow lists; the harness allow list mirrors it. The open-web researcher holds no secrets.
+3. **Read freely, guard sends.** Any agent may read any host. Data leaving (request bodies, uploads, data in URLs, secrets, raw channels) goes only to hosts in the agent's `send_to`; anything else asks a human, or is denied when nobody is there. A proxy covers what self-written programs send.
 4. **Pin and review every extension.** Vendored, hash-locked, scanned, read by a human, no auto-update. Repo-supplied agent config is untrusted. The agent cannot write its own config.
 5. **Keep secrets out of reach.** Per-agent identity, read-deny on credential paths, separate OS user or VM for anything unattended, broker for the credentials that matter.
 6. **Sanitise, mark and stage.** Strip hidden text, wrap every tool result with its source, and never sync external content straight into trusted knowledge.
@@ -68,6 +68,32 @@ Private or per-user extensions (any `private/` directory under a skills dir, plu
 
 Requirements: bash, Python 3.9 or later with the standard library only (PyYAML is used if present, otherwise a bundled subset parser handles the policy file), `shasum` or `sha256sum`. No network access is needed by any tool in this repo. Stdlib-only is a soft rule: if a dependency is ever added, it is pinned, hashed and scanned.
 
+## Read freely, guard sends
+
+Reading is free for every agent and mode: WebFetch, WebSearch, shell `GET`/`HEAD` (curl, wget, httpie without data) and browser navigation, to any host. What the policy hook guards is data leaving:
+
+- **send_guard**: HTTP with a body or a non-read method (curl `-d/--data*/-F/-T/--json/-X POST`, wget `--post-*/--method`, httpie items); data smuggled in a read URL (command output in the URL, a query over 512 characters, a long encoded query value); any query or body to an exfil-service host (a plain `GET` there is a read); scp, sftp, remote rsync, nc/ncat/socat, ssh forwarding or remote commands, ftp, telnet; browser scripts that send (fetch, XMLHttpRequest, sendBeacon, WebSocket, form submits). Allowed only to hosts in `network.send_to` (exact, `*.domain`, or `["*"]`); otherwise "ask" when a person is present and deny when unattended.
+- **secret_scan**: about 20 high-confidence secret formats (`patterns/secret-patterns.txt`) in outbound payloads only: URLs, request bodies and headers, the text of MCP send/create/update tools, browser scripts. A hit denies in every mode; an `Authorization` header or `-u` credential going to a `send_to` host is normal API auth and exempt.
+- **downloads**: a download whose file name or URL path has a dangerous extension (`patterns/dangerous-extensions.txt`: exe, dll, dmg, pkg, msi, sh and similar) needs a human, unless the URL starts with a prefix in the human-maintained `security/approved-downloads.txt`.
+
+## Feature switchboard
+
+Every control belongs to one feature, and each feature can be turned `on`, `off` or `monitor`, fleet-wide under `defaults: features:` or per agent (key by key):
+
+`send_guard`, `secret_scan`, `downloads`, `credential_reads`, `self_protection`, `write_scope`, `run_safety`, `recipients`, `browser_scripts`, `caps`, `kill_switch`; and the ops features read by fleet scripts, `lockfile`, `scanner_gate`, `commit_guard`, `egress_proxy` (off by default).
+
+`monitor` makes the decision, lets the call through, and writes the audit line with `"would": "deny"` and the `"feature"`, so a new control can run for a week before it blocks anything. `tools/report.py` summarises denies, asks and would-denies by feature and reason; `tools/feature.py NAME` prints a state for scripts (exit 0 on, 1 off, 3 monitor). The agent's own tool lists, malformed input and policy errors are not switchable.
+
+## Upgrading from earlier versions
+
+Re-run `install.sh` (above); then review these changes in your `agent-policy.yaml`:
+
+- **`network.allowed_domains` is now `network.send_to`** and means "hosts that may receive data", not "hosts that may be read". The old name still loads with a warning. `allowed_domains: ["*"]` therefore now means "may send anywhere": set `send_to: []` (or named hosts) unless that is what you want.
+- **Reads are no longer host-gated**: WebFetch and WebSearch work for every agent that has them, and a plain `GET` to an exfil-service host is allowed (a query or body there is a send).
+- **`browser.first_use` and `origins_file` are ignored** (with a warning): navigation is always allowed, and the `--approve-origin` flag is gone. Scripts that send need the tab origin in `send_to`.
+- **`inspect.downloads` is a no-op**: the `downloads` feature and `patterns/dangerous-extensions.txt` replace it.
+- Pattern files gained `# @feature` tags and two new files (`secret-patterns.txt`, `dangerous-extensions.txt`); unmodified pattern files upgrade with `install.sh`.
+
 ## What is in the box
 
 ```
@@ -76,12 +102,15 @@ checklists/      auditable yes/no lists: baseline, skill review, MCP review, new
 policy/          agent-policy.example.yaml: the one file that describes your fleet
 patterns/        plain-text regex lists the tools read at runtime; extend them (credential, config and
                  exfil lists, dangerous commands, injection phrases, plus network-to-shell,
-                 hidden-css and bypass-flags for the scanner, sanitiser, hook and audit)
+                 hidden-css, bypass-flags, secret-patterns and dangerous-extensions)
 tools/
   policy-hook.py        fail-closed pre-tool hook: profiles, allow-list or deny-list mode per agent,
-                        compound commands screened segment by segment, inspect-then-allow for unknown
-                        scripts, config-path deny, credential deny, MCP tool lists, browser origin
-                        approval, stop file, daily caps, JSONL audit log. Reads agent-policy.yaml.
+                        feature switchboard, send guard, secret scan, download approval, compound
+                        commands screened segment by segment, inspect-then-allow for unknown scripts,
+                        config-path and credential deny, MCP tool lists, stop file, daily caps,
+                        JSONL audit log. Reads agent-policy.yaml.
+  feature.py            print a switchboard feature's state for scripts (exit 0 on, 1 off, 3 monitor)
+  report.py             summarise the audit log: denies, asks and would-denies by feature and reason
   scan-extension.py     scanner for skills, plugins, rules files, MCP configs and agent config dirs:
                         hidden Unicode, HTML comments, CSS-hidden text, encoded blobs, hooks,
                         binaries, network-to-shell, credential paths, instruction-shaped phrases
@@ -90,7 +119,7 @@ tools/
   mcp-defs-hash.py      hash an MCP server's tool definitions; verify to detect rug pulls
   strip-links.py        remove images and unknown-host links from text before posting it externally
   fim-check.sh          integrity manifest over agent-config paths for every user on the host
-  _*.py                 private helpers: _policy _miniyaml _shell _screening _inspect _gates _selftest _content _audit_checks
+  _*.py                 private helpers: _policy _miniyaml _shell _screening _send _inspect _gates _selftest _content _audit_checks
 adapters/
   claude-code/    settings fragments, hook wiring, sandbox config, generator from the policy file
   openai-codex/   config.toml and requirements.toml fragments, hook wrapper
@@ -98,9 +127,9 @@ adapters/
   copilot-cli/    hook JSON and managed settings fragments
   openclaw/       exec-policy and install-policy notes
   generic/        how to call the hook from your own loop (Python example)
-  proxy/          optional: mitmproxy addon for a read-only web (GET/HEAD to unlisted hosts,
-                  uploads blocked, URL length capped); only needed when the harness has no
-                  network allow list or you want upload blocking for interactive agents
+  proxy/          optional (features.egress_proxy): mitmproxy addon that reads freely and guards
+                  sends with the hook's rules; the only control that sees what a self-written
+                  program sends, recommended for unattended hosts
 tests/           stdlib unittest suite with malicious and benign fixtures
 install.sh       install or upgrade into a target fleet
 audit.sh         automated checks from the baseline checklist, by control ID

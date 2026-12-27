@@ -123,9 +123,9 @@ def policy_domains(policy: str) -> Result:
 
 def policy_legs(policy: str) -> Result:
     pol = load_policy(policy)
-    open_web = [n for n in pol.agent_names if "*" in pol.agent(n).allowed_domains]
+    send_anywhere = [n for n in pol.agent_names if "*" in pol.agent(n).send_to]
     return "PASS", f"{len(pol.agent_names)} agent(s) declare all three legs; none holds all three ungated" + (
-        f"; open-web: {', '.join(open_web)}" if open_web else "")
+        f"; send_to ['*']: {', '.join(send_anywhere)}" if send_anywhere else "")
 
 
 def policy_ask(policy: str) -> Result:

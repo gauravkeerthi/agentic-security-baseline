@@ -21,14 +21,15 @@ class ReplayTests(ModeTestBase):
         for line in FIXTURE.read_text().splitlines():
             if line.strip() and not line.startswith("#"):
                 text = line.replace("@ROOT@", str(self.root)).replace("@HOME@", os.path.expanduser("~"))
+                text = text.replace("@SECRET@", "AKIA" + "IOSFODNN7EXAMPLE")  # assembled, never committed
                 self.cases.append(json.loads(text))
 
     def run_case(self, case):
         return self.decide("knight", case["tool"], case["input"], session_id="replay")
 
     def test_fixture_shape(self):
-        self.assertEqual(sum(c["expect"] == "pass" for c in self.cases), 54)
-        self.assertEqual(sum(c["expect"] == "deny" for c in self.cases), 11)
+        self.assertEqual(sum(c["expect"] == "pass" for c in self.cases), 63)
+        self.assertEqual(sum(c["expect"] == "deny" for c in self.cases), 14)
 
     def test_benign_commands_are_never_denied(self):
         for case in (c for c in self.cases if c["expect"] == "pass"):
