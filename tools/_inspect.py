@@ -1,4 +1,5 @@
 """Inspect-then-allow helpers for policy-hook.py (C-F2): scripts and downloads.
+Dangerous download types are listed in patterns/dangerous-extensions.txt.
 
 Scripts: a segment that runs a script file is allowed when the file is
 hash-locked in security/extensions.lock.json; otherwise it is scanned with
@@ -25,8 +26,6 @@ SCRIPT_RUNNER_RE = re.compile(r"^(bash|sh|zsh|dash|ksh|python[0-9.]*|node|perl|r
 # scripts there are still inspected.
 SYSTEM_PREFIXES = ("/Applications/", "/usr/", "/bin/", "/sbin/", "/opt/", "/Library/", "/System/",
                    os.path.join(os.path.expanduser("~"), "Applications") + "/")
-# .bin is not here: model weights and firmware images. .sh from an exfil host is denied by the host check.
-EXEC_DOWNLOAD_EXTS = {".exe", ".dmg", ".pkg", ".app", ".command", ".scpt", ".msi"}
 URL_RE = re.compile(r"https?://[^\s\"'<>|;&)]+", re.I)
 _SCANNER = None
 
@@ -159,9 +158,12 @@ def download_output(eff: List[str]) -> Optional[str]:
             elif a in ("-O", "--remote-name", "--remote-name-all") or (a.startswith("-") and not a.startswith("--") and "O" in a[1:]):
                 out = out or remote_name or "index.html"
         elif head == "wget":
-            if a in ("-O", "--output-document") and nxt:
+            cluster = re.fullmatch(r"-[a-zA-Z]*O(.*)", a) if not a.startswith("--") else None
+            if (a == "--output-document" or (cluster and not cluster.group(1))) and nxt:
                 out = nxt
                 i += 1
+            elif cluster:
+                out = cluster.group(1)  # -O- / -qO- : stdout
             elif a.startswith("--output-document="):
                 out = a.split("=", 1)[1]
             elif a in ("-P", "--directory-prefix") and nxt:
@@ -175,6 +177,40 @@ def download_output(eff: List[str]) -> Optional[str]:
     return os.path.join(prefix, out) if prefix else out
 
 
-def executable_download(name: str) -> bool:
-    lower = name.lower().rstrip("/")
-    return any(lower.endswith(ext) for ext in EXEC_DOWNLOAD_EXTS)
+def downloads(eff: List[str], redirects: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """(output file name, source URL) for each file this command downloads.
+    curl -o/-O/--output/--remote-name*, curl ... > file, wget (saves unless -O-),
+    aria2c, gh release download (-p patterns; all assets when none)."""
+    if not eff:
+        return []
+    head, args = os.path.basename(eff[0]), eff[1:]
+    urls = [a for a in args if URL_RE.match(a)]
+    url = urls[0] if urls else ""
+    out: List[Tuple[str, str]] = []
+    if head in ("curl", "wget"):
+        name = download_output(eff)
+        if name:
+            out.append((name, url))
+        if head == "curl" and not name:
+            out += [(t, url) for op, t in redirects if op in (">", ">>", ">|", "&>")]
+    elif head == "aria2c":
+        named = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-o", "--out")), None)
+        named = named or next((a.split("=", 1)[1] for a in args if a.startswith("--out=")), None)
+        out += [(named or os.path.basename(urlsplit(u).path) or "index.html", u) for u in urls[:1 if named else None]]
+    elif head == "gh" and args[:2] == ["release", "download"]:
+        patterns = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-p", "--pattern")]
+        named = [args[i + 1] for i, a in enumerate(args[:-1]) if a in ("-O", "--output")]
+        out += [(p, "gh-release:" + (args[2] if len(args) > 2 else "")) for p in patterns + named]
+        if not patterns and not named and "--archive" not in " ".join(args):
+            out.append(("(all release assets)", "gh-release:" + (args[2] if len(args) > 2 else "")))
+    return out
+
+
+def dangerous_extension(name: str, url: str, extensions: List[str]) -> Optional[str]:
+    """The listed extension a download's file name or URL path ends with, if any."""
+    path = urlsplit(url).path if url.startswith(("http://", "https://")) else ""
+    for candidate in (name, path):
+        base = os.path.basename(candidate.rstrip("/")).lower()
+        if "." in base and base.rsplit(".", 1)[1] in extensions:
+            return base.rsplit(".", 1)[1]
+    return None

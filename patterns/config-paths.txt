@@ -10,6 +10,8 @@
 #
 # Lines starting with "#glob: " are glob hints for harness adapters that only
 # understand glob rules (Claude Code Edit(...) deny rules). Comments to the hook.
+#
+# Switchboard: the whole file belongs to self_protection (features: in the policy).
 
 # --- Claude Code --------------------------------------------------------------
 #glob: **/.claude/settings*.json
@@ -122,3 +124,4 @@
 #glob: **/security/browser-origins*.txt
 (^|/)security/browser-origins[^/]*\.txt$
 (^|/)security/staff-chats\.txt$
+(^|/)security/approved-downloads\.txt$

@@ -94,6 +94,9 @@ py_check() {
   res "${out%%	*}" "$id" "$desc" "${out#*	}"
 }
 first_lines() { head -3 "$1" | sed "s|$TARGET/||" | tr '\n' ';' | sed 's/;$//'; }
+# Ops switchboard: features.X: off turns the matching checks into SKIP, never FAIL.
+feature_off() { python3 "$TOOLS/feature.py" "$1" --policy "$POLICY" >/dev/null 2>&1; [ $? -eq 1 ]; }
+skip_off() { res SKIP "$1" "$2" "disabled by features.$3"; }
 
 # Launchers, scripts, plists, cron and shell profiles (C-F1, and --settings references for C-F2).
 find "$TARGET" \( -name .git -o -name node_modules -o -name __pycache__ -o -name .venv -o -path "$TARGET/security" \) -prune -o \
@@ -149,6 +152,7 @@ echo "target:  $TARGET"
 echo "policy:  $POLICY"
 echo "harness: $HARNESS"
 echo "user:    $(id -un)"
+grep '^warning:' "$TMPD/policy_validate" 2>/dev/null | sed 's/^/policy  /'
 echo
 echo "== Tier 0 =="
 TIER=0
@@ -205,7 +209,9 @@ out=$(python3 "$TOOLS/_audit_checks.py" argv-secrets < "$TMPD/ps" | tail -1)
 res "${out%%	*}" C-G4 "no secrets in process command lines" "${out#*	}"
 
 # C-D2: lockfile, pins, auto-update.
-if [ -f "$TARGET/security/extensions.lock.json" ]; then
+if feature_off lockfile; then
+  skip_off C-D2 "extension lockfile exists and verifies" lockfile
+elif [ -f "$TARGET/security/extensions.lock.json" ]; then
   if python3 "$TOOLS/lockfile.py" verify --root "$TARGET" --allow-unpinned > "$TMPD/lock" 2>&1; then
     res PASS C-D2 "extension lockfile exists and verifies" "$(tail -1 "$TMPD/lock")"
   else
@@ -220,7 +226,8 @@ for f in "${MCP_CONFIGS[@]+"${MCP_CONFIGS[@]}"}"; do
   pins_n=$((pins_n + 1))
   python3 "$TOOLS/lockfile.py" check-pins --root "$TARGET" --mcp-config "$f" > "$TMPD/pins" 2>&1 || pins_bad="$pins_bad $(grep '^unpinned' "$TMPD/pins" | head -2 | tr '\n' ';')"
 done
-if [ "$pins_n" -eq 0 ]; then res SKIP C-D2 "no @latest, floating or unpinned MCP entries" "no JSON MCP configs found"
+if feature_off lockfile; then skip_off C-D2 "no @latest, floating or unpinned MCP entries" lockfile
+elif [ "$pins_n" -eq 0 ]; then res SKIP C-D2 "no @latest, floating or unpinned MCP entries" "no JSON MCP configs found"
 elif [ -n "$pins_bad" ]; then res FAIL C-D2 "no @latest, floating or unpinned MCP entries" "$pins_bad"
 else res PASS C-D2 "no @latest, floating or unpinned MCP entries" "$pins_n config(s)"; fi
 if [ "$HARNESS" = claude-code ]; then
@@ -233,7 +240,9 @@ else
 fi
 
 # C-D3: scanner clean on extension dirs.
-if [ ${#EXT_DIRS[@]} -gt 0 ]; then
+if feature_off scanner_gate; then
+  skip_off C-D3 "extension scanner clean at high severity" scanner_gate
+elif [ ${#EXT_DIRS[@]} -gt 0 ]; then
   BASELINE=()
   [ -f "$TARGET/security/scan-baseline.txt" ] && BASELINE=(--baseline security/scan-baseline.txt)
   # Run from the fleet root with relative paths so baseline entries match.
@@ -253,8 +262,9 @@ echo
 echo "== Tier 1 =="
 TIER=1
 policy_check C-A1 "every agent declares three legs; none holds all three ungated" policy-legs
-policy_check C-C1 "no exfil-friendly domains or partial wildcards in allow lists" policy-domains
-res SKIP C-C1 "proxy allow lists mirror the policy" "compare your proxy config with network.allowed_domains by hand"
+policy_check C-C1 "no exfil-service hosts in send_to lists" policy-domains
+if feature_off egress_proxy; then skip_off C-C1 "egress proxy enforces send_to" egress_proxy
+else res SKIP C-C1 "egress proxy enforces send_to" "check the proxy (adapters/proxy) is running for each agent by hand"; fi
 case "$HARNESS" in
   claude-code) claude_check C-B1 "harness sandbox enabled, required, .git write-denied" claude-sandbox ;;
   openai-codex)

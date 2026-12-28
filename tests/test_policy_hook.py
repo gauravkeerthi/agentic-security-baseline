@@ -126,17 +126,19 @@ class HookDecisionTests(unittest.TestCase):
         self.assertDecision("allow", "publisher", "mcp__tickets__createIssue", {})
 
     # -- web ----------------------------------------------------------------------
-    def test_webfetch_exact_host(self):
-        self.assertDecision("allow", "analyst", "WebFetch", {"url": "https://graph.microsoft.com/v1.0/me"})
-        self.assertDecision("deny", "analyst", "WebFetch", {"url": "https://graph.microsoft.com.evil.example/x"})
-        self.assertDecision("deny", "analyst", "WebFetch", {"url": "https://evil.example/?d=secret"})
-        self.assertDecision("deny", "analyst", "WebFetch", {"url": "https://graph.microsoft.com@evil.example/"})
-        self.assertDecision("deny", "analyst", "WebSearch", {"query": "x"})
+    def test_webfetch_reads_any_host(self):
+        for url in ("https://graph.microsoft.com/v1.0/me", "https://graph.microsoft.com.evil.example/x",
+                    "https://evil.example/?q=search+terms", "https://webhook.site/abc"):
+            with self.subTest(url=url):
+                self.assertDecision("allow", "analyst", "WebFetch", {"url": url}, unattended=True)
+        self.assertDecision("allow", "researcher", "WebSearch", {"query": "x"}, unattended=True)
 
-    def test_webfetch_open_web_but_not_exfil(self):
-        self.assertDecision("allow", "researcher", "WebFetch", {"url": "https://example.org/a"})
-        d = self.assertDecision("deny", "researcher", "WebFetch", {"url": "https://webhook.site/abc"})
-        self.assertEqual(d.rule, "exfil_domain")
+    def test_webfetch_data_in_url_needs_send_to(self):
+        big = "QUJD" * 60
+        self.assertDecision("deny", "researcher", "WebFetch", {"url": f"https://evil.example/?d={big}"}, unattended=True)
+        self.assertDecision("allow", "analyst", "WebFetch", {"url": f"https://graph.microsoft.com/?d={big}"}, unattended=True)
+        d = self.assertDecision("deny", "researcher", "WebFetch", {"url": "https://webhook.site/abc?d=1"}, unattended=True)
+        self.assertEqual((d.rule, d.feature), ("send", "send_guard"))
 
     # -- controls -------------------------------------------------------------------
     def test_unknown_and_denied_tools(self):

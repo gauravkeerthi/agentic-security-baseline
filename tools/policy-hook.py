@@ -33,9 +33,9 @@ Every decision is appended to the audit log (input digest, never the input);
 if that fails the call is denied. Any error is a deny.
 
 Usage: policy-hook.py --agent NAME [--policy PATH] [--unattended] [--explain] < call.json
-       policy-hook.py --agent NAME --approve-origin URL | --selftest      (see --help)
-Env: AGENT_NAME, AGENT_POLICY (default ./security/agent-policy.yaml), AGENT_UNATTENDED=1,
-AGENT_ORIGIN_APPROVE=1. In-process: decide(tool_name, tool_input, agent, policy_path, cwd=...).
+       policy-hook.py --selftest
+Env: AGENT_NAME, AGENT_POLICY (default ./security/agent-policy.yaml), AGENT_UNATTENDED=1.
+In-process: decide(tool_name, tool_input, agent, policy_path, cwd=...).
 """
 from __future__ import annotations
 
@@ -57,6 +57,7 @@ from urllib.parse import urlsplit  # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _gates  # noqa: E402
 import _policy  # noqa: E402
+import _send  # noqa: E402
 from _screening import Decision, ScreeningMixin, _deny, _resolve  # noqa: E402
 from _policy import AgentConfig, Policy, PolicyError, first_hit, load_patterns  # noqa: E402
 
@@ -96,12 +97,14 @@ def _words(name: str) -> List[str]:
 class _Checker(ScreeningMixin):
     """Evaluation of one call against one agent profile. Side effects only via the caller."""
 
-    def __init__(self, pol: Policy, ac: AgentConfig, cwd: str, session: str, unattended: bool) -> None:
+    def __init__(self, pol: Policy, ac: AgentConfig, cwd: str, session: str, unattended: bool,
+                 suppressed: Optional[set] = None) -> None:
         self.pol, self.ac, self.cwd, self.session, self.unattended = pol, ac, cwd, session, unattended
+        self.suppressed = set(suppressed or ())  # features switched off or being monitored
         self.deny_list = ac.mode == "deny-list"
         # The audit log file and the files the hook writes next to it, never the whole log dir.
         protected = [pol.path, ac.audit_log, os.path.join(ac.audit_dir, "requests"), ac.origins_file,
-                     *ac.stop_files, *pol.pattern_paths.values()]
+                     ac.approved_downloads, *ac.stop_files, *pol.pattern_paths.values()]
         self.hook_files = [os.path.join(os.path.realpath(ac.audit_dir), g) for g in ("counters-*.json", "browser-*.json")]
         self.protected = [os.path.realpath(p) for p in protected + ([ac.audience_file] if ac.audience_file else [])]
         self.send_words = [e for e in ac.ask + list(pol.defaults.get("ask") or []) if " " not in e]
@@ -112,10 +115,21 @@ class _Checker(ScreeningMixin):
             self.extra[name] = load_patterns(path if os.path.isfile(path) else os.path.join(_policy.DEFAULT_PATTERNS_DIR, f"{name}.txt"))
         # (pattern, markers, source) for segment screening; see patterns/dangerous-commands.txt.
         marks = _policy.pattern_markers(pol.pattern_paths["dangerous_commands"])
-        self.rules = [(p, marks.get(p.pattern, set()), "dangerous_commands") for p in pol.patterns["dangerous_commands"]]
-        self.rules += [(p, set(), "network-to-shell") for p in self.extra["network-to-shell"]]
-        self.rules += [(p, {"anywhere"}, "bypass-flags") for p in self.extra["bypass-flags"]]
+
+        def tagged(m: set) -> str:
+            return next((t[1:] for t in m if t.startswith("@")), "run_safety")
+
+        self.rules = [(p, marks.get(p.pattern, set()), "dangerous_commands", tagged(marks.get(p.pattern, set())))
+                      for p in pol.patterns["dangerous_commands"]]
+        self.rules += [(p, set(), "network-to-shell", "run_safety") for p in self.extra["network-to-shell"]]
+        self.rules += [(p, {"anywhere"}, "bypass-flags", "run_safety") for p in self.extra["bypass-flags"]]
         self.attended_dl = self.deny_list and not unattended
+        ext_file = os.path.join(pdir, "dangerous-extensions.txt")
+        ext_file = ext_file if os.path.isfile(ext_file) else os.path.join(_policy.DEFAULT_PATTERNS_DIR, "dangerous-extensions.txt")
+        self.dangerous_exts = [e.lower().lstrip(".") for e in _gates.read_list(ext_file)]
+        secret_file = os.path.join(pdir, "secret-patterns.txt")
+        self.secrets = _policy.load_named_patterns(
+            secret_file if os.path.isfile(secret_file) else os.path.join(_policy.DEFAULT_PATTERNS_DIR, "secret-patterns.txt"))
         cdir = os.path.dirname(pol.pattern_paths["credential_paths"])
         self.scanner_dir = cdir if all(os.path.isfile(os.path.join(cdir, f"{n}.txt")) for n in SCANNER_PATTERNS) \
             else _policy.DEFAULT_PATTERNS_DIR
@@ -211,7 +225,7 @@ class _Checker(ScreeningMixin):
         if tool in WRITE_TOOLS or any(k in tin for k in WRITE_KEYS) or named_write:
             return self._write(tool, tin)
         if isinstance(tin.get("path"), str):  # a bare path on another tool is read-like, not a write
-            verdict = self._cred_verdict(tin["path"], f"{tool} of")
+            verdict = self._g(self._cred_verdict(tin["path"], f"{tool} of"))
             if verdict:
                 return verdict
         return Decision("allow", f"{tool} {'is in tools_allow' if tool in ac.tools_allow else 'allowed (deny-list mode)'}",
@@ -222,7 +236,7 @@ class _Checker(ScreeningMixin):
         if tool == "Glob" and isinstance(tin.get("pattern"), str):
             values += [tin["pattern"], os.path.join(tin.get("path") or self.cwd, tin["pattern"])]
         for value in values:
-            verdict = self._cred_verdict(value, f"{tool} of")
+            verdict = self._g(self._cred_verdict(value, f"{tool} of"))
             if verdict:
                 return verdict
         # ponytail: Grep/Glob over a parent of ~/.ssh still searches it; pair with harness
@@ -236,28 +250,29 @@ class _Checker(ScreeningMixin):
         where = "inside write_roots"
         for path in paths:
             hit = self._protected_hit(path, cred=False)
-            if hit:
-                return _deny(f"{tool} to a protected path: {path}", "protected_path", hit)
-            verdict = self._cred_verdict(path, f"{tool} to")
-            if verdict:
-                return verdict
+            d = self._g(_deny(f"{tool} to a protected path: {path}", "protected_path", hit)) if hit else None
+            d = d or self._g(self._cred_verdict(path, f"{tool} to"))
+            if d:
+                return d
             real = _resolve(path, self.cwd)
             if self._under(real, self.ac.inbox_create_only):
                 if tool != "Write":
-                    return _deny(f"{tool} in a create-only inbox: {path}", "inbox_create_only")
-                if os.path.lexists(real):
-                    return _deny(f"inbox files are create-only and {path} exists", "inbox_create_only")
+                    d = self._g(_deny(f"{tool} in a create-only inbox: {path}", "inbox_create_only"))
+                elif os.path.lexists(real):
+                    d = self._g(_deny(f"inbox files are create-only and {path} exists", "inbox_create_only"))
+                if d:
+                    return d
                 where = "creates a new file in a create-only inbox"
             elif not self._under(real, self.roots):
-                return _deny(f"{tool} outside write_roots: {path}", "write_roots")
+                d = self._g(_deny(f"{tool} outside write_roots: {path}", "write_roots"))
+                if d:
+                    return d
         return Decision("allow", f"{tool} {where}", "write_roots", cap_class="writes")
 
     def _web(self, tool: str, tin: Dict[str, Any]) -> Decision:
-        domains = self.ac.allowed_domains
+        """Reads are free for any host; only data leaving through the URL is guarded."""
         if tool == "WebSearch":
-            if "*" not in domains:
-                return _deny("WebSearch needs network.allowed_domains ['*'] (search queries are egress)", "network")
-            return Decision("allow", "WebSearch allowed for an open-web agent", "network", cap_class="web_fetches")
+            return Decision("allow", "WebSearch is a read", "read", cap_class="web_fetches")
         url = tin.get("url")
         try:
             parts = urlsplit(url) if isinstance(url, str) else None
@@ -265,13 +280,11 @@ class _Checker(ScreeningMixin):
         except ValueError:
             parts, host = None, ""
         if not parts or parts.scheme not in ("http", "https") or not host:
-            return _deny(f"WebFetch with an unusable URL: {url!r}", "network")
-        pat = self._exfil(host)
-        if pat:
-            return _deny(f"WebFetch to an exfil-friendly host: {host}", "exfil_domain", pat)
-        if "*" in domains or host in domains:
-            return Decision("allow", f"host {host} allowed", "network", cap_class="web_fetches")
-        return _deny(f"host {host} is not in network.allowed_domains (exact match)", "network")
+            return _deny(f"WebFetch with an unusable URL: {url!r}", "input")
+        d = self._g(self._secret(url, "WebFetch URL")) or self._g(self._url_send(url, False, "WebFetch"))
+        if d:
+            return d
+        return Decision("allow", f"WebFetch of {host} is a read", "read", cap_class="web_fetches")
 
     # -- MCP, audience, browser ----------------------------------------------------
     def _mcp(self, tool: str, tin: Dict[str, Any]) -> Decision:
@@ -284,25 +297,39 @@ class _Checker(ScreeningMixin):
         ask_entry = next((e for e in ac.ask if self._words_hit(words, e)), None)
         sends = "sends" if any(w.lower() in words for w in self.send_words) else None
         if listed and ask_entry and not self.deny_list:
-            d = Decision("ask", f"MCP tool {name} matches ask entry '{ask_entry}'", "ask")
+            d = Decision("ask", f"MCP tool {name} matches ask entry '{ask_entry}'", "ask", feature="recipients")
         elif listed:
             d = Decision("allow", f"{tool} is in mcp.allow", "mcp_allow", cap_class=sends)
         elif not self.deny_list:
             return _deny(f"{tool} is not an exact entry in mcp.allow for {ac.name}", "mcp_allow")
         elif ask_entry or sends:
-            return self._soft(_deny(f"{tool} is an unlisted action tool ('{ask_entry or name}'); "
-                                    "list it in mcp.allow to permit it", "mcp_action"))
+            d = self._g(self._soft(_deny(f"{tool} is an unlisted action tool ('{ask_entry or name}'); "
+                                         "list it in mcp.allow to permit it", "mcp_action")))
+            if d:
+                return d
+            d = Decision("allow", f"{tool} allowed (recipients feature off)", "mcp_deny_list")
         else:
             d = Decision("allow", f"{tool} allowed (deny-list mode)", "mcp_deny_list")
+        if d.decision == "ask" and d.feature in self.suppressed:
+            d = Decision("allow", f"{tool} is in mcp.allow", "mcp_allow", cap_class=sends)
+        text = _send.mcp_send_text(words, tin)
+        if tool in _gates.BROWSER_SCRIPT:
+            text = json.dumps(tin, sort_keys=True)
+        gated = self._g(self._secret(text, f"{name} input")) if text else None
+        if gated:
+            return gated
         reason = _gates.audience_reason(ac, tool, tin)
-        if reason:
-            return _deny(reason, "audience")
+        gated = self._g(_deny(reason, "audience")) if reason else None
+        if gated:
+            return gated
         if _gates.is_browser_call(tool, tin):
             decision, why, rule, extra, self.navigated = _gates.browser(ac, tool, tin, self.session, self.unattended)
+            b = Decision(decision, why, rule, extra=extra)
             if decision == "deny" and "no known tab origin" in why:
-                return self._soft(Decision(decision, why, rule, extra=extra))
-            if decision == "deny" or (decision == "ask" and d.decision == "allow"):
-                return Decision(decision, why, rule, extra=extra)
+                b = self._soft(b)
+            b = self._g(b)
+            if b and (b.decision == "deny" or (b.decision == "ask" and d.decision == "allow")):
+                return b
             d.reason = f"{d.reason}; {why}"
             d.extra.update(extra)
         return d
@@ -398,31 +425,44 @@ def _decide(tool: Any, tin: Any, agent: Optional[str], policy_path: Optional[str
         return _deny(f"policy error: {exc}", "policy_error")
     cwd = os.path.abspath(cwd) if isinstance(cwd, str) and cwd else os.getcwd()
     chk = None
-    stopped = next((f for f in ac.stop_files if os.path.lexists(f)), None)
+    state = ac.features
+    suppressed = {f for f in _policy.FEATURES if state.get(f) == "off"}
+    monitored: List[Decision] = []  # what a monitored feature would have done
+    stopped = next((f for f in ac.stop_files if os.path.lexists(f)), None) if "kill_switch" not in suppressed else None
     if not isinstance(tool, str) or not tool:
         d = _deny("missing tool_name", "input")
     elif not isinstance(tin, dict):
         d = _deny("tool_input must be an object", "input")
-    elif stopped:
-        d = _deny(f"stopped: stop file {stopped} exists", "stop_file")
     else:
-        chk = _Checker(pol, ac, cwd, session, unattended)
-        d = chk.evaluate(tool, tin)
+        d = _deny(f"stopped: stop file {stopped} exists", "stop_file") if stopped else None
+        if d is not None and state.get("kill_switch") == "monitor":
+            monitored.append(d)
+            d = None
+        while d is None or (d.decision != "allow" and state.get(d.feature) == "monitor" and d.feature not in suppressed):
+            if d is not None:  # monitor: note it, switch the feature off, look again
+                monitored.append(d)
+                suppressed.add(d.feature)
+            chk = _Checker(pol, ac, cwd, session, unattended, suppressed)
+            d = chk.evaluate(tool, tin)
     if d.decision == "ask" and unattended:
         where = "(dry run, not written)" if dry_run else _write_request(ac, tool, tin, session, cwd, d.reason)
-        d = Decision("deny", f"{d.reason}; unattended, so denied; approval request: {where}", "ask_unattended",
-                     detail=d.detail)
-    if d.decision == "allow" and d.cap_class:  # a human answers "ask"; caps bound autonomy
+        d = d.relabel(f"{d.reason}; unattended, so denied; approval request: {where}", "deny")
+        d.rule = "ask_unattended"  # the feature stays that of the original ask
+    if d.decision == "allow" and d.cap_class and state.get("caps") != "off":  # caps bound autonomy
         over = _check_cap(ac, d.cap_class, commit=not dry_run)
-        if over:
+        if over and state.get("caps") == "monitor":
+            monitored.append(_deny(over, "cap", d.cap_class))
+        elif over:
             d = _deny(over, "cap", d.cap_class)
+    if d.decision == "allow" and monitored:
+        d = d.relabel(f"{d.reason}; monitor: would {monitored[0].decision} ({monitored[0].feature}): {monitored[0].reason}")
+        d.extra.update({"would": monitored[0].decision, "feature": monitored[0].feature, "would_reason": monitored[0].reason})
     if not dry_run:
-        if d.decision == "allow" and d.extra.get("approve_origin"):
-            _gates.approve_origin(ac, d.extra["approve_origin"])
         if d.decision == "allow" and chk is not None and chk.navigated:
             _gates.record_navigation(ac, session, chk.navigated, tin)
         rec = {"ts": _now().isoformat(), "agent": ac.name, "session": session, "tool": tool, "mode": ac.mode,
-               "input_sha256": _digest(tin), "decision": d.decision, "reason": d.reason, "rule": d.rule, **d.extra}
+               "input_sha256": _digest(tin), "decision": d.decision, "reason": d.reason, "rule": d.rule,
+               "feature": d.feature, **d.extra}
         try:
             _gates.append_line(ac.audit_log, json.dumps(rec, sort_keys=True, ensure_ascii=False))
         except OSError as exc:
@@ -444,7 +484,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--policy", help="policy file (default: $AGENT_POLICY or ./security/agent-policy.yaml)")
     ap.add_argument("--unattended", action="store_true", help="ask becomes deny + request file (or AGENT_UNATTENDED=1)")
     ap.add_argument("--explain", action="store_true", help="dry run: print the rule that fired; no log, counters or approvals")
-    ap.add_argument("--approve-origin", metavar="URL", help="add URL's origin to the agent's browser origins file and exit")
     ap.add_argument("--selftest", action="store_true", help="run built-in sample calls and exit")
     try:
         args = ap.parse_args(argv)
@@ -456,14 +495,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.selftest:
         import _selftest
         return _selftest.run(decide)
-    if args.approve_origin:
-        try:
-            ac = _policy.load_policy(resolve_policy_path(args.policy)).agent(args.agent or os.environ.get("AGENT_NAME") or "")
-            print(f"approved {_gates.approve_origin(ac, args.approve_origin)} in {ac.origins_file}")
-            return 0
-        except (PolicyError, ValueError, OSError) as exc:
-            print(f"policy-hook: cannot approve origin: {exc}", file=sys.stderr)
-            return 2
     try:
         raw = sys.stdin.read(MAX_STDIN + 1)
         if len(raw) > MAX_STDIN:
@@ -479,8 +510,14 @@ def main(argv: Optional[List[str]] = None) -> int:
                unattended=True if args.unattended else None, dry_run=args.explain)
     _emit(d)
     if args.explain:
-        print(f"decision: {d.decision}\nrule:     {d.rule}\nreason:   {d.reason}\nmatched:  {d.detail or '-'}",
-              file=sys.stderr)
+        try:
+            for w in sorted(set(_policy.load_policy(resolve_policy_path(args.policy)).warnings)):
+                print(f"warning:  {w}", file=sys.stderr)
+        except PolicyError:
+            pass
+        feature = d.extra.get("feature", d.feature)
+        print(f"decision: {d.decision}\nfeature:  {feature}\nrule:     {d.rule}\nreason:   {d.reason}\n"
+              f"matched:  {d.detail or '-'}", file=sys.stderr)
     return 0 if d.decision in ("allow", "ask") else 2
 
 

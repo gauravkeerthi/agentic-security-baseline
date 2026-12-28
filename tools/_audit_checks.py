@@ -109,24 +109,23 @@ def policy_cred_coverage(policy: str, target: str, harness: str, *settings: str)
 
 
 def policy_domains(policy: str) -> Result:
+    """send_to may not name exfil-service hosts (directly or as a *.suffix) unless excepted."""
     pol = load_policy(policy)
     bad = []
     for name in pol.agent_names:
-        for d in pol.agent(name).allowed_domains:
-            if d == "*":
-                continue
-            if "*" in d:
-                bad.append(f"{name}: wildcard {d}")
-            elif d not in pol.agent(name).exfil_exceptions and first_hit(pol.patterns["exfil_domains"], d):
-                bad.append(f"{name}: exfil-friendly {d}")
-    return ("FAIL", "; ".join(bad)) if bad else ("PASS", "no exfil-friendly or partial-wildcard domains in any allow list")
+        ac = pol.agent(name)
+        for d in ac.send_to:
+            host = d[2:] if d.startswith("*.") else d
+            if d != "*" and host not in ac.exfil_exceptions and first_hit(pol.patterns["exfil_domains"], host):
+                bad.append(f"{name}: exfil-service host in send_to: {d}")
+    return ("FAIL", "; ".join(bad)) if bad else ("PASS", "no exfil-service hosts in any send_to list")
 
 
 def policy_legs(policy: str) -> Result:
     pol = load_policy(policy)
-    open_web = [n for n in pol.agent_names if "*" in pol.agent(n).allowed_domains]
+    send_anywhere = [n for n in pol.agent_names if "*" in pol.agent(n).send_to]
     return "PASS", f"{len(pol.agent_names)} agent(s) declare all three legs; none holds all three ungated" + (
-        f"; open-web: {', '.join(open_web)}" if open_web else "")
+        f"; send_to ['*']: {', '.join(send_anywhere)}" if send_anywhere else "")
 
 
 def policy_ask(policy: str) -> Result:

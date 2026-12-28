@@ -39,19 +39,41 @@ CAP_CLASSES = ("writes", "sends", "pushes", "web_fetches")
 AGENT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 MODES = ("allow-list", "deny-list")
+# Feature switchboard. Hook features gate rules in policy-hook.py; ops features
+# are read by fleet scripts (audit.sh, pre-commit, proxy launchers) via feature.py.
+FEATURES = ("send_guard", "secret_scan", "downloads", "credential_reads", "self_protection", "write_scope",
+            "run_safety", "recipients", "browser_scripts", "caps", "kill_switch")
+OPS_FEATURES = ("lockfile", "scanner_gate", "commit_guard", "egress_proxy")
+FEATURE_STATES = ("on", "off", "monitor")
+FEATURE_DEFAULTS = dict({f: "on" for f in FEATURES + OPS_FEATURES}, egress_proxy="off")
 FALLBACK_PROFILE = "paired"  # profile used for agent names not listed under agents:
 _TOP_KEYS = {"version", "fleet_root", "stop_file", "stop_files_extra", "audit_log", "patterns", "defaults", "agents"}
 _PROFILE_KEYS = {"mode", "tools_allow", "tools_deny", "write_roots", "write_deny_extra", "inbox_create_only", "shell",
-                 "network", "mcp", "ask", "caps", "inspect", "browser", "audience_file", "attendee_domains"}
+                 "network", "mcp", "ask", "caps", "inspect", "browser", "audience_file", "attendee_domains", "features",
+                 "downloads"}
 _AGENT_KEYS = _PROFILE_KEYS | set(LEGS) | {"description", "human_gate_for_actions", "approval_dir"}
 _SUB_KEYS = {
     "shell": {"allow", "block_metacharacters"},  # block_metacharacters: deprecated no-op (segment screening)
-    "network": {"allowed_domains", "exfil_exceptions"},
+    "network": {"send_to", "allowed_domains", "exfil_exceptions"},  # allowed_domains: deprecated alias of send_to
     "mcp": {"allow", "deny"},
     "caps": set(CAP_CLASSES),
     "inspect": {"scripts", "downloads", "reviewer_command"},
     "browser": {"profile", "origins_file", "first_use", "script_deny_origins"},
+    "features": set(FEATURES + OPS_FEATURES),
+    "downloads": {"approved_file"},
 }
+
+
+def feature_states(block: Any, where: str) -> Dict[str, str]:
+    """Normalise a features block: YAML on/off arrive as booleans; unknown names were
+    already rejected by the key check; anything but on/off/monitor is an error."""
+    out: Dict[str, str] = {}
+    for name, value in (block or {}).items():
+        state = {True: "on", False: "off"}.get(value, value) if isinstance(value, bool) else value
+        if state not in FEATURE_STATES:
+            raise PolicyError(f"{where}.features.{name} must be on, off or monitor")
+        out[str(name)] = state
+    return out
 
 
 class PolicyError(Exception):
@@ -134,7 +156,26 @@ def pattern_markers(path: str) -> Dict[str, set]:
             m = _INLINE_COMMENT_RE.search(ln.rstrip("\n"))
             pat = _INLINE_COMMENT_RE.sub("", ln.rstrip("\n")).strip()
             words = set(m.group(0).replace("#", " ").lower().split()) if m else set()
-            out[pat] = words & MARKERS
+            tags = {w for w in words if w.startswith("@")}
+            unknown = {t[1:] for t in tags} - set(FEATURES)
+            if unknown:
+                raise PolicyError(f"{path}: unknown feature tag(s) {sorted(unknown)} on {pat[:40]}")
+            out[pat] = (words & MARKERS) | tags
+    return out
+
+
+def load_named_patterns(path: str) -> List[Tuple[Pattern[str], str]]:
+    """Case-sensitive (pattern, name) pairs from "regex   # name" lines (secret-patterns.txt)."""
+    out = []
+    for lineno, raw in enumerate(open(path, encoding="utf-8").read().splitlines(), 1):
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        m = _INLINE_COMMENT_RE.search(raw)
+        name = m.group(0).replace("#", " ").strip() if m else "secret"
+        try:
+            out.append((re.compile(_INLINE_COMMENT_RE.sub("", raw).strip()), name or "secret"))
+        except re.error as exc:
+            raise PolicyError(f"{path}:{lineno}: bad regex: {exc}") from exc
     return out
 
 
@@ -233,7 +274,7 @@ class AgentConfig:
     write_roots: List[str]  # absolute; may contain glob characters per component
     write_deny_extra: List[Pattern[str]]
     shell_allow: List[Pattern[str]]  # use with fullmatch (implicitly anchored ^...$)
-    allowed_domains: List[str]
+    send_to: List[str]  # hosts allowed to receive data: exact, "*.domain", or "*"
     exfil_exceptions: List[str]
     mcp_allow: Dict[str, List[str]]
     mcp_deny: Dict[str, List[str]]
@@ -252,18 +293,25 @@ class AgentConfig:
     audience_file: Optional[str]
     attendee_domains: List[str]
     inbox_create_only: List[str]
+    features: Dict[str, str]
+    approved_downloads: str  # human-maintained URL prefixes allowed for dangerous-extension downloads
     raw: Dict[str, Any]
 
     @property
     def stop_file(self) -> str:
         return self.stop_files[0]
 
+    @property
+    def allowed_domains(self) -> List[str]:
+        """Deprecated name for send_to."""
+        return self.send_to
+
     def to_json(self) -> Dict[str, Any]:
         return {
             "name": self.name, **self.legs, "human_gate_for_actions": self.human_gate,
             "tools_allow": self.tools_allow, "tools_deny": self.tools_deny,
             "write_roots": self.write_roots, "write_deny_extra": [p.pattern for p in self.write_deny_extra],
-            "shell_allow": [p.pattern for p in self.shell_allow], "allowed_domains": self.allowed_domains,
+            "shell_allow": [p.pattern for p in self.shell_allow], "send_to": self.send_to,
             "exfil_exceptions": self.exfil_exceptions,
             "mcp_allow": self.mcp_allow, "mcp_deny": self.mcp_deny, "ask": self.ask, "caps": self.caps,
             "stop_files": self.stop_files, "audit_log": self.audit_log, "audit_dir": self.audit_dir,
@@ -272,7 +320,7 @@ class AgentConfig:
             "browser": {"origins_file": self.origins_file, "first_use": self.first_use,
                         "script_deny_origins": self.script_deny_origins},
             "audience_file": self.audience_file, "attendee_domains": self.attendee_domains,
-            "inbox_create_only": self.inbox_create_only,
+            "inbox_create_only": self.inbox_create_only, "features": self.features,
         }
 
 
@@ -297,6 +345,7 @@ class Policy:
         if raw.get("fleet_root") is not None and (not isinstance(raw["fleet_root"], str) or not raw["fleet_root"]):
             raise PolicyError("policy: fleet_root must be a path")
         self.stop_files_extra = _str_list(raw.get("stop_files_extra"), "policy.stop_files_extra")
+        self.warnings: List[str] = []  # deprecations; shown by validate, --explain and audit.sh
         self.raw = raw
         self.fleet_root = self._infer_fleet_root(raw.get("fleet_root"))
         self.pattern_paths: Dict[str, str] = {}
@@ -312,7 +361,7 @@ class Policy:
                 raise PolicyError(f"pattern file {self.pattern_paths[key]} has no patterns")
         defaults = raw.get("defaults") or {}
         _check_keys(defaults, _PROFILE_KEYS, "policy.defaults")
-        self.defaults = defaults
+        self.defaults = self._aliases(defaults, "policy.defaults")
         agents = raw.get("agents")
         if not isinstance(agents, dict) or not agents:
             raise PolicyError("policy.agents must be a non-empty mapping")
@@ -320,6 +369,23 @@ class Policy:
         self._agents: Dict[str, AgentConfig] = {}
         for name, block in self._blocks.items():
             self._agents[name] = self._resolve(name, block)
+
+    def _aliases(self, block: Dict[str, Any], where: str) -> Dict[str, Any]:
+        """Rename deprecated keys in one source block (defaults or an agent), with a warning."""
+        block = copy.deepcopy(block)
+        network = block.get("network")
+        if isinstance(network, dict) and "allowed_domains" in network:
+            if "send_to" in network:
+                raise PolicyError(f"{where}.network: use send_to (allowed_domains is its deprecated alias), not both")
+            network["send_to"] = network.pop("allowed_domains")
+            star = network["send_to"] == ["*"] if isinstance(network["send_to"], list) else False
+            self.warnings.append(f"{where}.network.allowed_domains is deprecated: rename it to send_to "
+                                 "(reads are no longer host-gated; the list now names hosts that may receive data)"
+                                 + ("; ['*'] now means SEND ANYWHERE: set send_to: [] unless this agent must" if star else ""))
+        if isinstance(block.get("browser"), dict) and "first_use" in block["browser"]:
+            self.warnings.append(f"{where}.browser.first_use is ignored: navigation is a read and is always allowed; "
+                                 "browser scripts that send data need the tab origin in send_to")
+        return block
 
     def _infer_fleet_root(self, configured: Optional[str]) -> str:
         """AGENT_FLEET_ROOT if set; else the checkout containing the policy's
@@ -363,13 +429,16 @@ class Policy:
             raise PolicyError(f"{where}.human_gate_for_actions must be true or false")
         if all(legs.values()) and not gate:
             raise PolicyError(f"{where}: holds all three legs (Rule of Two) without human_gate_for_actions: true")
-        cfg = deep_merge(self.defaults, {k: v for k, v in block.items() if k in _PROFILE_KEYS})
+        cfg = deep_merge(self.defaults, {k: v for k, v in self._aliases(block, where).items() if k in _PROFILE_KEYS})
         shell = cfg.get("shell") or {}
         network = cfg.get("network") or {}
         mcp = cfg.get("mcp") or {}
-        domains = [d.lower().rstrip(".") for d in _str_list(network.get("allowed_domains"), f"{where}.network.allowed_domains")]
+        domains = [d.lower().rstrip(".") for d in _str_list(network.get("send_to"), f"{where}.network.send_to")]
+        bad = [d for d in domains if "*" in d and d != "*" and not re.fullmatch(r"\*\.[^*]+", d)]
+        if bad:
+            raise PolicyError(f"{where}.network.send_to: wildcards must be '*' or '*.domain', not {bad}")
         if "*" in domains and (legs["sensitive_access"] or legs["external_actions"]) and not gate:
-            raise PolicyError(f"{where}: allowed_domains ['*'] needs sensitive_access and external_actions both false, "
+            raise PolicyError(f"{where}: send_to ['*'] needs sensitive_access and external_actions both false, "
                               "or human_gate_for_actions: true")
         mcp_allow_raw = mcp.get("allow") or {}
         if not isinstance(mcp_allow_raw, dict):
@@ -430,7 +499,7 @@ class Policy:
             tools_allow=_str_list(cfg.get("tools_allow"), f"{where}.tools_allow"),
             tools_deny=_str_list(cfg.get("tools_deny"), f"{where}.tools_deny"),
             write_roots=_roots("write_roots"), write_deny_extra=deny_extra, shell_allow=shell_allow,
-            allowed_domains=domains, mcp_allow=mcp_allow, mcp_deny=mcp_deny,
+            send_to=domains, mcp_allow=mcp_allow, mcp_deny=mcp_deny,
             exfil_exceptions=[d.lower().rstrip(".") for d in _str_list(network.get("exfil_exceptions"),
                                                                         f"{where}.network.exfil_exceptions")],
             ask=_str_list(cfg.get("ask"), f"{where}.ask"), caps=caps,
@@ -443,8 +512,20 @@ class Policy:
             script_deny_origins=[d.lower() for d in _str_list(browser.get("script_deny_origins"), f"{where}.browser.script_deny_origins")],
             audience_file=expand(cfg["audience_file"], name, self.fleet_root) if cfg.get("audience_file") else None,
             attendee_domains=[d.lower().lstrip("@") for d in _str_list(cfg.get("attendee_domains"), f"{where}.attendee_domains")],
-            inbox_create_only=_roots("inbox_create_only"), raw=cfg,
+            inbox_create_only=_roots("inbox_create_only"),
+            features=dict(FEATURE_DEFAULTS, **feature_states(cfg.get("features"), where)),
+            approved_downloads=expand((cfg.get("downloads") or {}).get("approved_file") or "security/approved-downloads.txt",
+                                      name, self.fleet_root),
+            raw=cfg,
         )
+
+    def feature_state(self, name: str, agent: Optional[str] = None) -> str:
+        """State of a feature for an agent, or fleet-wide (defaults) when agent is None."""
+        if name not in FEATURE_DEFAULTS:
+            raise PolicyError(f"unknown feature {name!r}")
+        if agent:
+            return self.agent(agent).features[name]
+        return dict(FEATURE_DEFAULTS, **feature_states(self.defaults.get("features"), "policy.defaults"))[name]
 
     @property
     def defined_agents(self) -> List[str]:
@@ -526,6 +607,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         pol = load_policy(args.policy)
         if args.cmd == "validate":
             print(f"ok: {pol.path}: {len(pol.agent_names)} agent(s): {', '.join(pol.agent_names)}")
+            for w in sorted(set(pol.warnings)):
+                print(f"warning: {w}")
             return 0
         names = [args.agent] if args.agent else pol.agent_names
         print(json.dumps({

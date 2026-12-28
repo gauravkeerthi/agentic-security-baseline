@@ -1,0 +1,46 @@
+# Dangerous download extensions (downloads feature).
+#
+# A download whose output file name or URL path ends with one of these needs a
+# human: the hook asks when a person is present and denies unattended, unless
+# the URL starts with a prefix in security/approved-downloads.txt (maintained
+# by a human; path set by the policy key downloads.approved_file).
+#
+# Format: one extension per line, without the dot, case-insensitive. "#" lines
+# are comments; "#" after whitespace starts an inline comment.
+# Switchboard: the whole file belongs to downloads (features: in the policy).
+exe
+dll
+dmg
+pkg
+mpkg
+app
+msi
+msix
+scr
+bat
+cmd
+com
+ps1
+psm1
+vbs
+vbe
+wsf
+hta
+cpl
+reg
+lnk
+jar
+apk
+deb
+rpm
+so
+dylib
+sh
+command
+scpt
+applescript
+workflow
+iso
+img
+# bin    # off by default: model weights and firmware images use .bin
+# js     # off by default: CDN libraries and npm tarball contents use .js

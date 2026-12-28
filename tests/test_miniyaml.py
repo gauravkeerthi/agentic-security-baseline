@@ -27,7 +27,7 @@ class MiniYamlTests(unittest.TestCase):
         doc = _miniyaml.loads(text)
         self.assertEqual(doc["version"], 1)
         self.assertEqual(set(doc["agents"]), {"researcher", "analyst", "publisher", "scheduler"})
-        self.assertEqual(doc["agents"]["researcher"]["network"]["allowed_domains"], ["*"])
+        self.assertEqual(doc["agents"]["researcher"]["network"]["send_to"], [])
         self.assertEqual(doc["agents"]["researcher"]["caps"], {"web_fetches": 1000})
         self.assertTrue(doc["agents"]["researcher"]["shell"]["allow"][0].startswith("^git "))
         self.assertIn("\\w", doc["agents"]["researcher"]["shell"]["allow"][0])

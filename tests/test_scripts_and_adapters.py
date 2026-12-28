@@ -146,10 +146,12 @@ class AdapterTests(unittest.TestCase):
         cmd = s["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         self.assertIn("policy-hook.py", cmd)
         self.assertTrue(cmd.endswith("|| exit 2"))
-        self.assertIn("WebFetch(domain:graph.microsoft.com)", s["permissions"]["allow"])
+        self.assertIn("WebFetch", s["permissions"]["allow"])  # reads are free; nothing domain-gated
+        self.assertIn("WebSearch", s["permissions"]["allow"])
+        self.assertFalse(any(a.startswith("WebFetch(domain:") for a in s["permissions"]["allow"] + s["permissions"]["deny"]))
         self.assertIn("Read(~/.ssh/**)", s["permissions"]["deny"])
         self.assertEqual(s["permissions"]["defaultMode"], "dontAsk")
-        self.assertEqual(s["sandbox"]["network"]["allowedDomains"], ["api.example-tickets.com", "graph.microsoft.com"])
+        self.assertNotIn("network", s["sandbox"])
         for f in ("settings.fragment.json", "managed-settings.fragment.json"):
             json.loads((support.ADAPTERS / "claude-code" / f).read_text())
 
@@ -191,24 +193,6 @@ class AdapterTests(unittest.TestCase):
                          "--policy", self.policy])
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertRegex(p.stdout, r"(?m)^deny  Read .*credential path")
-
-    def test_proxy_decisions_without_mitmproxy(self):
-        spec = importlib.util.spec_from_file_location("readonly_web", support.ADAPTERS / "proxy/readonly-web.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        self.assertEqual(mod.addons, [])
-        from _policy import load_patterns
-        exfil = load_patterns(str(support.PATTERNS / "exfil-domains.txt"))
-        d = lambda *a: mod.decide_request(*a, {"api.example.com"}, exfil)[0]
-        self.assertTrue(d("POST", "api.example.com", "https://api.example.com/x", "application/json", 10))
-        self.assertTrue(d("GET", "news.example.org", "https://news.example.org/a", "", 0))
-        self.assertFalse(d("POST", "news.example.org", "https://news.example.org/a", "", 0))
-        self.assertFalse(d("GET", "news.example.org", "https://news.example.org/?q=" + "a" * 2100, "", 0))
-        self.assertFalse(d("GET", "news.example.org", "https://news.example.org/", "multipart/form-data; b=1", 0))
-        self.assertFalse(d("GET", "news.example.org", "https://news.example.org/", "", 5))
-        self.assertFalse(d("GET", "webhook.site", "https://webhook.site/x", "", 0))
-        rw = mod.ReadonlyWeb("analyst", self.policy)
-        self.assertEqual(rw.allowed, {"api.example-tickets.com", "graph.microsoft.com"})
 
 
 if __name__ == "__main__":
