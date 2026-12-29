@@ -536,9 +536,22 @@ class Policy:
     def agent_names(self) -> List[str]:
         return list(self._agents)
 
-    def agent(self, name: str) -> AgentConfig:
+    def agent(self, name: str, profile: Optional[str] = None) -> AgentConfig:
         """Resolved config; unlisted names fall back to the 'paired' profile,
-        resolved with the runtime name so {agent} expands to it."""
+        resolved with the runtime name so {agent} expands to it.
+
+        profile: resolve this listed block instead of the agent's own (or the
+        fallback), still under the runtime name, so the audit log and {agent}
+        paths stay the agent's. Used when one agent runs in two modes, e.g. an
+        interactive session of an agent whose own block is its unattended
+        allow-list profile."""
+        if profile is not None and profile != name:
+            if profile not in self._blocks:
+                raise PolicyError(f"profile {profile!r} is not defined under agents: in {self.path}")
+            key = f"{name}\x00{profile}"
+            if key not in self._agents:
+                self._agents[key] = self._resolve(name, self._blocks[profile])
+            return self._agents[key]
         if name not in self._agents:
             if FALLBACK_PROFILE not in self._blocks:
                 raise PolicyError(f"agent {name!r} is not defined in {self.path} (and there is no '{FALLBACK_PROFILE}' profile)")

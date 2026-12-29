@@ -32,9 +32,9 @@ Unlisted agent names use the `paired` profile only in interactive sessions.
 Every decision is appended to the audit log (input digest, never the input);
 if that fails the call is denied. Any error is a deny.
 
-Usage: policy-hook.py --agent NAME [--policy PATH] [--unattended] [--explain] < call.json
+Usage: policy-hook.py --agent NAME [--profile BLOCK] [--policy PATH] [--unattended] [--explain] < call.json
        policy-hook.py --selftest
-Env: AGENT_NAME, AGENT_POLICY (default ./security/agent-policy.yaml), AGENT_UNATTENDED=1.
+Env: AGENT_NAME, AGENT_PROFILE, AGENT_POLICY (default ./security/agent-policy.yaml), AGENT_UNATTENDED=1.
 In-process: decide(tool_name, tool_input, agent, policy_path, cwd=...).
 """
 from __future__ import annotations
@@ -400,27 +400,29 @@ def resolve_policy_path(policy_path: Optional[str]) -> str:
 
 def decide(tool_name: Any, tool_input: Any, agent: Optional[str], policy_path: Optional[str] = None, *,
            cwd: Optional[str] = None, session_id: str = "", unattended: Optional[bool] = None,
-           dry_run: bool = False) -> Decision:
+           dry_run: bool = False, profile: Optional[str] = None) -> Decision:
     """Decide one tool call. Never raises: any error is a deny."""
     try:
-        return _decide(tool_name, tool_input, agent, policy_path, cwd, session_id, unattended, dry_run)
+        return _decide(tool_name, tool_input, agent, policy_path, cwd, session_id, unattended, dry_run, profile)
     except Exception as exc:  # fail closed on anything unexpected
         return _deny(f"hook error: {type(exc).__name__}: {exc}", "hook_error")
 
 
 def _decide(tool: Any, tin: Any, agent: Optional[str], policy_path: Optional[str], cwd: Optional[str],
-            session: str, unattended: Optional[bool], dry_run: bool) -> Decision:
+            session: str, unattended: Optional[bool], dry_run: bool, profile: Optional[str] = None) -> Decision:
     agent = agent or os.environ.get("AGENT_NAME")
+    profile = profile or os.environ.get("AGENT_PROFILE") or None
     if not agent:
         return _deny("no agent name (--agent or AGENT_NAME)", "config")
     if unattended is None:
         unattended = os.environ.get("AGENT_UNATTENDED") == "1"
     try:
         pol = _policy.load_policy(resolve_policy_path(policy_path))
-        if unattended and agent not in pol.defined_agents:
-            # The paired fallback assumes a human in the session; unattended runs must be named.
+        if unattended and agent not in pol.defined_agents and not profile:
+            # The paired fallback assumes a human in the session; unattended runs must be named
+            # (or name their profile explicitly with --profile).
             return _deny(f"unknown agent {agent!r}: unattended agents must be listed under agents:", "unknown_agent")
-        ac = pol.agent(agent)
+        ac = pol.agent(agent, profile)
     except PolicyError as exc:
         return _deny(f"policy error: {exc}", "policy_error")
     cwd = os.path.abspath(cwd) if isinstance(cwd, str) and cwd else os.getcwd()
@@ -483,6 +485,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Fail-closed pre-tool policy hook. Reads a PreToolUse JSON call on stdin.")
     ap.add_argument("--agent", help="agent name (default: $AGENT_NAME)")
     ap.add_argument("--policy", help="policy file (default: $AGENT_POLICY or ./security/agent-policy.yaml)")
+    ap.add_argument("--profile", help="resolve this agents: block instead of the agent's own; the audit log stays "
+                                      "the agent's (default: $AGENT_PROFILE)")
     ap.add_argument("--unattended", action="store_true", help="ask becomes deny + request file (or AGENT_UNATTENDED=1)")
     ap.add_argument("--explain", action="store_true", help="dry run: print the rule that fired; no log, counters or approvals")
     ap.add_argument("--selftest", action="store_true", help="run built-in sample calls and exit")
@@ -508,7 +512,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 2
     d = decide(payload.get("tool_name"), payload.get("tool_input"), args.agent, args.policy,
                cwd=payload.get("cwd"), session_id=str(payload.get("session_id") or ""),
-               unattended=True if args.unattended else None, dry_run=args.explain)
+               unattended=True if args.unattended else None, dry_run=args.explain, profile=args.profile)
     _emit(d)
     if args.explain:
         try:
