@@ -70,6 +70,17 @@ class Decision:
                                        "permissionDecisionReason": self.reason}}
 
 
+def join_reasons(reasons) -> str:
+    """Join reasons with "; ", collapsing identical consecutive phrases (a 15-segment
+    pipeline says "allowed (deny-list mode)" once, not 15 times)."""
+    out: List[str] = []
+    for reason in reasons:
+        for phrase in (reason or "").split("; "):
+            if phrase and (not out or out[-1] != phrase):
+                out.append(phrase)
+    return "; ".join(out)
+
+
 def _deny(reason: str, rule: str, detail: str = "", feature: str = "") -> Decision:
     return Decision("deny", reason, rule, detail=detail, feature=feature)
 
@@ -234,8 +245,8 @@ class ScreeningMixin:
         asks = [r for r in results if r.decision == "ask"]
         if asks:
             return asks[0].relabel()
-        notes = [r.reason for r in results if r.reason]
-        return Decision("allow", "; ".join(notes) or "allowed", results[-1].rule if len(segs) == 1 else "segments",
+        return Decision("allow", join_reasons(r.reason for r in results) or "allowed",
+                        results[-1].rule if len(segs) == 1 else "segments",
                         cap_class=pushes, detail=" | ".join(r.detail for r in results if r.detail))
 
     def _consumer(self, segs: List[_shell.Segment], idx: int, name: str) -> str:

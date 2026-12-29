@@ -58,7 +58,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _gates  # noqa: E402
 import _policy  # noqa: E402
 import _send  # noqa: E402
-from _screening import Decision, ScreeningMixin, _deny, _resolve  # noqa: E402
+from _screening import Decision, ScreeningMixin, _deny, _resolve, join_reasons  # noqa: E402
 from _policy import AgentConfig, Policy, PolicyError, first_hit, load_patterns  # noqa: E402
 
 READ_TOOLS = {"Read", "Glob", "Grep", "LS", "NotebookRead"}
@@ -455,7 +455,8 @@ def _decide(tool: Any, tin: Any, agent: Optional[str], policy_path: Optional[str
         elif over:
             d = _deny(over, "cap", d.cap_class)
     if d.decision == "allow" and monitored:
-        d = d.relabel(f"{d.reason}; monitor: would {monitored[0].decision} ({monitored[0].feature}): {monitored[0].reason}")
+        d = d.relabel(join_reasons([d.reason, f"monitor: would {monitored[0].decision} ({monitored[0].feature}): "
+                                              f"{monitored[0].reason}"]))
         d.extra.update({"would": monitored[0].decision, "feature": monitored[0].feature, "would_reason": monitored[0].reason})
     if not dry_run:
         if d.decision == "allow" and chk is not None and chk.navigated:

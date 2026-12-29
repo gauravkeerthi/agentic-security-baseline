@@ -26,6 +26,11 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
 SUBST = "__cmdsubst__"
+ARITH = "__arith__"  # what a $(( ... )) arithmetic expansion leaves behind: a value, not a command
+_ARITH_TOKEN = re.compile(
+    r"\s*(?:(?P<operand>__argsub__|\$\{[^}]*\}|\$[0-9#?@*$!-]|\$?[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?"
+    r"|0[xX][0-9a-fA-F]+|[0-9]+(?:#[0-9a-zA-Z]+)?)"
+    r"|(?P<op>\*\*=?|<<=?|>>=?|&&|\|\||\+\+|--|[-+*/%<>=!&|^~?:,]=?|[()]))")
 HEREDOC_RE = re.compile(r"^__heredoc(\d+)__$")
 SEPARATORS = {";", "&&", "||", "&", "(", ")"}
 PIPES = {"|", "|&"}
@@ -152,6 +157,59 @@ def _find_close(s: str, i: int, opener: str = "(", closer: str = ")") -> int:
     raise Unparseable("unbalanced command substitution")
 
 
+def _is_arithmetic(body: str) -> bool:
+    """True if body tokenises as an arithmetic expression: operands and operators only,
+    never two operands side by side (which is what a command with arguments looks like)."""
+    stripped, _ = _extract_subs(body)
+    pos, prev = 0, ""
+    while pos < len(stripped):
+        if stripped[pos:].strip() == "":
+            return True
+        m = _ARITH_TOKEN.match(stripped, pos)
+        if not m or m.end() == pos:
+            return False
+        kind = "operand" if m.group("operand") else "op"
+        if kind == "operand" and prev == "operand":
+            return False
+        prev, pos = kind, m.end()
+    return True
+
+
+def _extract_subs(text: str) -> Tuple[str, List[str]]:
+    """(text with $(...)/backticks replaced by a placeholder, the substitution strings)."""
+    out, subs, i = [], [], 0
+    while i < len(text):
+        if text.startswith("$(", i):
+            end = _find_close(text, i + 2)
+            subs.append(text[i + 2:end])
+            out.append("__argsub__")
+            i = end + 1
+        elif text[i] == "`":
+            end = text.find("`", i + 1)
+            if end < 0:
+                raise Unparseable("unbalanced backtick")
+            subs.append(text[i + 1:end])
+            out.append("__argsub__")
+            i = end + 1
+        else:
+            out.append(text[i])
+            i += 1
+    return "".join(out), subs
+
+
+def _arithmetic_end(cmd: str, open_at: int) -> int:
+    """For "((" starting at open_at, the index after the closing "))" if this is
+    arithmetic (both parentheses match and the body is an expression), else -1."""
+    try:
+        outer = _find_close(cmd, open_at + 1)
+        inner = _find_close(cmd, open_at + 2)
+    except Unparseable:
+        return -1
+    if inner != outer - 1 or not _is_arithmetic(cmd[open_at + 2:inner]):
+        return -1
+    return outer + 1
+
+
 def _body_substitutions(body: str) -> List[str]:
     """$(...) and backtick substitutions inside an unquoted-delimiter heredoc body."""
     subs, i = [], 0
@@ -199,6 +257,12 @@ def _prepass(cmd: str) -> Tuple[str, List[str], List[str]]:
             i += 2
             continue
         if c == "$" and nxt == "(":
+            end = _arithmetic_end(cmd, i + 1) if cmd.startswith("((", i + 1) else -1
+            if end > 0:  # $(( ... )): arithmetic; only its nested substitutions run commands
+                subs += _extract_subs(cmd[i + 3:end - 2])[1]
+                out.append(ARITH)
+                i = end
+                continue
             end = _find_close(cmd, i + 2)
             subs.append(cmd[i + 2:end])
             out.append(SUBST)
@@ -252,6 +316,12 @@ def _prepass(cmd: str) -> Tuple[str, List[str], List[str]]:
                     continue
                 i += 1
                 continue
+            if c == "(" and nxt == "(" and (not out or out[-1][-1:] in " \t;&|("):
+                end = _arithmetic_end(cmd, i)
+                if end > 0:  # (( ... )) arithmetic command: no command of its own
+                    subs += _extract_subs(cmd[i + 2:end - 2])[1]
+                    i = end
+                    continue
             if c == "#" and (not out or out[-1][-1:] in " \t;&|()"):
                 while i < len(cmd) and cmd[i] != "\n":
                     i += 1
