@@ -28,8 +28,8 @@ class ReplayTests(ModeTestBase):
         return self.decide("knight", case["tool"], case["input"], session_id="replay")
 
     def test_fixture_shape(self):
-        self.assertEqual(sum(c["expect"] == "pass" for c in self.cases), 67)
-        self.assertEqual(sum(c["expect"] == "deny" for c in self.cases), 15)
+        self.assertEqual(sum(c["expect"] == "pass" for c in self.cases), 70)
+        self.assertEqual(sum(c["expect"] == "deny" for c in self.cases), 17)
 
     def test_benign_commands_are_never_denied(self):
         for case in (c for c in self.cases if c["expect"] == "pass"):

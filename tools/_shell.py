@@ -7,12 +7,15 @@ substitutions so the hook can screen them as compound commands of their own;
 and lifts heredoc bodies (<<WORD, <<-WORD, <<'WORD') and here-string operands
 (<<< word) out of the command as data attached to their segment. Bodies of
 unquoted-delimiter heredocs still expand $(...), so those substitutions are
-extracted too. inner_commands() returns the strings that bash -c / sh -c /
-zsh -c, xargs and eval would execute, for recursive screening.
+extracted too. Process substitution <( ... ) and >( ... ) becomes a /dev/fd
+path argument in its segment, and its command list is extracted like a
+command substitution so the hook screens it with every normal rule.
+inner_commands() returns the strings that bash -c / sh -c / zsh -c, xargs and
+eval would execute, for recursive screening.
 
 Anything the parser cannot make sense of raises Unparseable, and the hook
-denies: process substitution <( >(, unbalanced quotes or parentheses, unknown
-operator runs, here-strings whose operand runs a command substitution.
+denies: unbalanced quotes or parentheses (including a malformed <( or >(),
+unknown operator runs, here-strings whose operand runs a command substitution.
 
 This is a screening parser, not a shell: it errs towards splitting more and
 denying when unsure. Words are not expanded ($VAR, globs, ~ stay literal).
@@ -26,7 +29,8 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
 SUBST = "__cmdsubst__"
-ARITH = "__arith__"  # what a $(( ... )) arithmetic expansion leaves behind: a value, not a command
+ARITH = "__arith__"
+FD_PATH = "/dev/fd/63"  # what <( ... ) / >( ... ) leaves in its segment: a file path argument  # what a $(( ... )) arithmetic expansion leaves behind: a value, not a command
 _ARITH_TOKEN = re.compile(
     r"\s*(?:(?P<operand>__argsub__|\$\{[^}]*\}|\$[0-9#?@*$!-]|\$?[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?"
     r"|0[xX][0-9a-fA-F]+|[0-9]+(?:#[0-9a-zA-Z]+)?)"
@@ -231,7 +235,7 @@ def _body_substitutions(body: str) -> List[str]:
 
 def _prepass(cmd: str) -> Tuple[str, List[str], List[str]]:
     """Quote-aware pass: extract substitutions, lift heredoc/here-string data out,
-    newlines -> ';', drop comments, reject process substitution."""
+    newlines -> ';', drop comments, turn process substitution into a path."""
     out: List[str] = []
     subs: List[str] = []
     data: List[str] = []
@@ -283,8 +287,12 @@ def _prepass(cmd: str) -> Tuple[str, List[str], List[str]]:
         elif c == "'" and quote is None:
             quote = "'"
         elif quote is None:
-            if c in "<>" and nxt == "(":
-                raise Unparseable("process substitution")
+            if c in "<>" and nxt == "(":  # process substitution: a path here, its commands screened
+                end = _find_close(cmd, i + 2)
+                subs.append(cmd[i + 2:end])
+                out.append(FD_PATH)
+                i = end + 1
+                continue
             if cmd.startswith("<<<", i):
                 j = i + 3
                 while j < len(cmd) and cmd[j] in " \t":

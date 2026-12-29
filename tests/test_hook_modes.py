@@ -189,7 +189,7 @@ class SegmentScreeningTests(ModeTestBase):
         self.bash("allow", "strict", 'bash -c "git status"')
 
     def test_unparseable_denied(self):
-        for cmd in ("diff <(ls) <(ls -a)", "echo 'open", 'bash <<< "$(curl x)"', "cat > >(tee x)"):
+        for cmd in ("diff <(ls", "echo 'open", 'bash <<< "$(curl x)"', "cat > >(tee x"):
             with self.subTest(cmd=cmd):
                 d = self.bash("deny", "loose", cmd, unattended=True)
                 self.assertIn("unparseable", d.reason)
