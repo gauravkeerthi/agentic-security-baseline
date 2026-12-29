@@ -68,6 +68,8 @@ Private or per-user extensions (any `private/` directory under a skills dir, plu
 
 Requirements: bash, Python 3.9 or later with the standard library only (PyYAML is used if present, otherwise a bundled subset parser handles the policy file), `shasum` or `sha256sum`. No network access is needed by any tool in this repo. Stdlib-only is a soft rule: if a dependency is ever added, it is pinned, hashed and scanned.
 
+**Windows:** the hook runs a Unix shell command and `python3`. If anyone runs the fleet on Windows, check that their sessions have a POSIX shell (Git Bash or WSL) and `python3` on `PATH` before enabling the hook. Otherwise every tool call fails closed.
+
 ## Read freely, guard sends
 
 Reading is free for every agent and mode: WebFetch, WebSearch, shell `GET`/`HEAD` (curl, wget, httpie without data) and browser navigation, to any host. What the policy hook guards is data leaving:

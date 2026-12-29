@@ -14,6 +14,8 @@ Verify every key against the current Claude Code settings reference before deplo
 
 ## Wiring steps
 
+**Windows:** the hook runs a Unix shell command and `python3`. If anyone runs the fleet on Windows, check that their sessions have a POSIX shell (Git Bash or WSL) and `python3` on `PATH` before enabling the hook. Otherwise every tool call fails closed.
+
 1. **Generate per-agent settings** from the policy, from the fleet root:
 
    ```bash
